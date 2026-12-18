@@ -1,0 +1,13 @@
+node_modules/
+target/
+dist/
+.env*
+!.env.example
+.stellar/
+.soroban/
+.local/
+.DS_Store
+.wasm-cache/
+deployments/*.local.json
+coverage/
+test_snapshots/
