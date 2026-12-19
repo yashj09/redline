@@ -10,6 +10,7 @@ const ORDER_KIND_MARKET_INCREASE: u32 = 0;
 const ORDER_KIND_MARKET_DECREASE: u32 = 3;
 const ORDER_EXPIRATION_BUFFER: u32 = 300;
 const LEVERAGE_BPS_DENOM: i128 = 10_000;
+const ZENEX_POSITION_NOT_FOUND: u32 = 720;
 
 const INSTANCE_TTL_THRESHOLD: u32 = 17_280;
 const INSTANCE_TTL_EXTEND_TO: u32 = 259_200;
@@ -329,19 +330,20 @@ fn read_position_notional(env: &Env, market: &Address, user: &Address, is_long: 
         &Symbol::new(env, "get_position"),
         args,
     );
+    // Only "no position" may read as zero. Any other failure must trap, or unwind
+    // could finalize as Unwound while a position it failed to read is still open.
     match res {
-        // Zenex reverts #720 PositionNotFound when no open position exists for a side.
         Ok(Ok(pos)) => pos
             .get(symbol_short!("notional"))
             .and_then(|v| i128::try_from_val(env, &v).ok())
-            .unwrap_or(0),
-        _ => 0,
+            .expect("market.get_position returned no notional"),
+        Err(Ok(e)) if e == soroban_sdk::Error::from_contract_error(ZENEX_POSITION_NOT_FOUND) => 0,
+        _ => panic!("market.get_position failed"),
     }
 }
 
 fn order_expiration(env: &Env) -> u32 {
-    // Zenex compares expiration against ledger sequence, while callers historically pass timestamp + 300.
-    // Taking the max of both guarantees a valid future expiration in both live testnet and local tests.
+    // Zenex rejects an expiration below the ledger sequence; the max keeps it valid when tests run at timestamp 0.
     let ts_u32 = u32::try_from(env.ledger().timestamp()).unwrap_or(u32::MAX);
     ts_u32
         .max(env.ledger().sequence())

@@ -1601,3 +1601,60 @@ fn old_agent_cannot_heartbeat_after_rotation() {
         }])
         .heartbeat();
 }
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum BrokenMarketError {
+    Unavailable = 999,
+}
+
+#[contract]
+pub struct BrokenMarket;
+
+#[contractimpl]
+impl BrokenMarket {
+    pub fn get_position(_env: Env, _user: Address, _is_long: bool) -> Result<MockPosition, BrokenMarketError> {
+        Err(BrokenMarketError::Unavailable)
+    }
+}
+
+#[test]
+fn unwind_aborts_when_position_read_fails_for_a_reason_other_than_not_found() {
+    let f = Fixture::new(100_000, 30);
+    let broken = f.env.register(BrokenMarket, ());
+    let mut limits = default_limits(&f.env, &f.market_id);
+    limits.venues = vec![&f.env, Venue::Perp(broken)];
+    let mandate_id = f.env.register(
+        MandateContract,
+        (&f.owner, &f.agent, &f.token_id, &f.router_id, &limits),
+    );
+    let mandate = MandateContractClient::new(&f.env, &mandate_id);
+    mandate
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &mandate_id,
+                fn_name: "kill",
+                args: ().into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .kill();
+
+    let prices: Map<Address, Bytes> = Map::new(&f.env);
+    let res = mandate
+        .mock_auths(&[MockAuth {
+            address: &f.stranger,
+            invoke: &MockAuthInvoke {
+                contract: &mandate_id,
+                fn_name: "unwind",
+                args: (&f.stranger, &prices).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_unwind(&f.stranger, &prices);
+
+    assert!(res.is_err(), "unwind must not finalize over an unreadable position");
+    assert_eq!(mandate.state().lifecycle, Lifecycle::Killed);
+}
