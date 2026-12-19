@@ -38,6 +38,21 @@
     "gateTraderTrust": "be7f4c111d25fdd44d50e418578f2897b686c4272dceebda42947da68c0edd86",
     "gateFundTrader": "8da7cfecddb52474b5f05ec4fe5a32c55bbfbb932a7b56cec311b4545374e99c",
     "gateOpenHighLev": "2507642b35bf3a8a43b11366529d8618688e38fcab8bb57defea0a8172244bbd",
-    "gateLiquidate": "25dd21cd84f241dff277f2004e3cde56b0ab2da1886e3e5ae885ed63c93d5b67"
+    "gateLiquidate": "25dd21cd84f241dff277f2004e3cde56b0ab2da1886e3e5ae885ed63c93d5b67",
+    "mandateUpload": "afa541dee1f9305a9ecbbe31f37f76031ef62098a4f32576ee5ccea5bf266431",
+    "mandateDeployGate": "f01e8b76fb9d5c538a23a1db4777b9a14600237858a41532f1ac8cc4db58d2f8",
+    "mandateGateDeposit": "ba39bd77485a3f83d70a971eaffcef98ed19cefcfb4693b8a2a2d496a99f7856",
+    "mandateGateSetModeNormal": "d2f729bdc0090a125fca8b9a4da21ea9f409f28f6967ad69ea28bd77a45c9eca",
+    "mandateGateOpen": "b980507d549664d2ec68ffce9151c718606964c19fcf532903aa6cc9d6009a6a",
+    "mandateGateOverCapFailed": "0f412e7ec706a5c3a43ba8d6609ef566d6348bc709d22b924299ea46cd588c68",
+    "mandateGateAgentReduceOnly": "12f642bb1c308957789adc9550aff644927b6b61bc6143ca821089bc8d7de462",
+    "mandateGateReduceOnlyFailed": "58f2e9033acf39e98d810c7689978bab822345f50dd357101fc266362875c22d",
+    "mandateGateUnwind": "5f136a0e2b5ded4fa0024f0a26c139d66056ae32a9160b5ca680f9f0241246aa"
+  },
+  "mandate": {
+    "wasmHash": "52e5e22826093fe0517980909ac9156c50a4a698cf02f3eb4e9a8c4a251740cf",
+    "instances": {
+      "gate": "CAMHHUZK7MEAOBQ63LGAVRPIJV3VUYSHBJYCWDP4AOC4QI3T72WFW4Q7"
+    }
   }
 }
