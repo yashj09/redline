@@ -133,7 +133,6 @@ export class SimulatedVenueAdapter implements VenueAdapter {
       return { kind: "simulated", fillPrice };
     }
 
-    // intent.kind === "reduce"
     if (
       this.currentLifecycle !== "Active" ||
       MODES.indexOf(this.currentMode) > MODES.indexOf("ReduceOnly")

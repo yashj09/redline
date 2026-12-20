@@ -66,7 +66,6 @@ function clampOrderSize(
   const capNotional = maxOrder < maxPos ? maxOrder : maxPos;
   const notional = config.orderNotional <= capNotional ? config.orderNotional : capNotional;
 
-  // Ensure notional * 10_000 <= margin * maxLeverageBps.
   const minMargin =
     (notional * BPS_DENOM + BigInt(limits.maxLeverageBps) - 1n) / BigInt(limits.maxLeverageBps);
   const margin = config.orderMargin >= minMargin ? config.orderMargin : minMargin;

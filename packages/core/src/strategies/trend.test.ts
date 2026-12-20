@@ -60,14 +60,12 @@ describe("trend-follower strategy", () => {
     const strat = createTrendStrategy({ market: MARKET });
     let state = strat.init();
 
-    // Warmup flat ticks
     for (let i = 0; i < 3; i++) {
       const res = strat.decide(state, obs("0.1000", 1000 + i * 5), LIMITS);
       state = res.state;
       expect(res.intent.kind).toBe("hold");
     }
 
-    // Uptrend ticks -> opens long
     const upPrices = ["0.1010", "0.1025", "0.1040"];
     let openedAt = 0;
     let openedIntent = null as ReturnType<typeof strat.decide>["intent"] | null;
@@ -107,7 +105,6 @@ describe("trend-follower strategy", () => {
     expect(rev2.intent).toEqual({ kind: "hold" });
     expect(rev2.rationale).toContain(`position locked until ${lockedPos.unlocksAt}`);
 
-    // After unlock -> emits full reduce
     const revUnlocked = strat.decide(state, obs("0.0935", openedAt + 35, [lockedPos]), LIMITS);
     expect(revUnlocked.intent).toEqual({
       kind: "reduce",

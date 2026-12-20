@@ -259,6 +259,7 @@ export class Runner<S> {
   private strategyState: S;
   private riskState: RiskState | null;
   private decisionSeq = 0;
+  private runStartedAt: UnixSeconds | null = null;
   private ticksProcessed = 0;
   private opens = 0;
   private closes = 0;
@@ -341,9 +342,10 @@ export class Runner<S> {
     this.lastMode = options.mandate.mode;
   }
 
-  private nextDecisionId(): string {
+  private nextDecisionId(at: UnixSeconds): string {
+    this.runStartedAt ??= at;
     this.decisionSeq += 1;
-    return `d-${String(this.decisionSeq).padStart(6, "0")}`;
+    return `d-${this.runStartedAt}-${String(this.decisionSeq).padStart(6, "0")}`;
   }
 
   private recordDecision(
@@ -356,7 +358,7 @@ export class Runner<S> {
     outcome: Outcome,
   ): Decision {
     const decision: Decision = {
-      id: this.nextDecisionId(),
+      id: this.nextDecisionId(at),
       at,
       mandate: mandate.id,
       strategy: this.options.strategy.id,
@@ -491,7 +493,6 @@ export class Runner<S> {
       }
     }
 
-    // Re-evaluate final equity/positions after trade execution so summary and untilRoundTrip are exact.
     if (this.isSuccessfulExecution(outcome) && stratOut.intent.kind !== "hold") {
       snapshot = await this.stateSource.read();
       positions = await this.adapter.positions(snapshot.mandate.id);

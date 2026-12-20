@@ -99,13 +99,11 @@ describe("simulated venue adapter", () => {
     expect(pos.length).toBe(1);
     expect(pos[0]!.unlocksAt).toBe(1030);
 
-    // Locked at t=1025
     const tLocked = tickAt("0.1100", "0.1099", "0.1101", 1025);
     await expect(
       adapter.execute(mandate, { kind: "reduce", market: MARKET, side: "long", notional: "all" }, tLocked),
     ).rejects.toThrow(/NotionalLocked/);
 
-    // Equity reflects unrealized profit before closing
     const eqBeforeClose = computeEquity(adapter.idleBalance, pos, tLocked);
     expect(eqBeforeClose > 200_000_000n).toBe(true);
 
@@ -165,7 +163,6 @@ describe("simulated venue adapter", () => {
     expect(decoded!.notional).toBe(100_000_000n);
     expect(decoded!.margin).toBe(30_000_000n);
     expect(decoded!.unlocksAt).toBe(1030);
-    // ~0.25005 * 10^18
     expect(decoded!.entryPrice).toBeGreaterThan(250_049_000_000_000_000n);
     expect(decoded!.entryPrice).toBeLessThan(250_051_000_000_000_000n);
   });

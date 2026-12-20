@@ -148,7 +148,6 @@ describe("pre-trade verdict", () => {
       }),
     ).toMatchObject({ kind: "blocked", by: "limit" });
 
-    // Expired mandate
     expect(
       evaluateVerdict(mandate, makeObs("Normal"), validOpen, {
         idleBalance: parseTokenAmount(200_000_000n),
@@ -156,7 +155,6 @@ describe("pre-trade verdict", () => {
       }),
     ).toMatchObject({ kind: "blocked", by: "limit" });
 
-    // Loss tripped
     expect(
       evaluateVerdict(mandate, makeObs("Normal"), validOpen, {
         idleBalance: parseTokenAmount(200_000_000n),

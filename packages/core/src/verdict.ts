@@ -133,7 +133,6 @@ export function evaluateVerdict(
     return { kind: "allowed" };
   }
 
-  // intent.kind === "reduce"
   if (MODES.indexOf(obs.mode) > MODES.indexOf("ReduceOnly")) {
     return {
       kind: "blocked",

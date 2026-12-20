@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -161,10 +161,15 @@ async function cmdRun(flags: Readonly<Record<string, string | boolean>>): Promis
     mandate = makeSimulatedMandate(deployment, resolvedId);
   }
 
-  const decisionsPath = defaultDecisionsPath(repoRoot, mandate.id);
+  // Simulated runs never share a log with a live Mandate, so status and the console show only real decisions there.
+  const decisionsPath =
+    spec.execution === "testnet"
+      ? defaultDecisionsPath(repoRoot, mandate.id)
+      : resolve(repoRoot, ".local", "agent", runMode, "decisions.jsonl");
   const heartbeatsPath = defaultHeartbeatsPath(decisionsPath);
   const riskStatePath = spec.execution === "testnet" ? defaultRiskStatePath(decisionsPath) : undefined;
   const decisionSink = new JsonlDecisionSink(decisionsPath);
+  if (spec.execution !== "testnet") writeFileSync(decisionsPath, "");
   const heartbeatSink = spec.execution === "testnet" ? new JsonlHeartbeatSink(heartbeatsPath) : undefined;
 
   const abortController = new AbortController();

@@ -116,7 +116,6 @@ describe("risk engine rule table", () => {
     );
     expect(r4.intent).toEqual({ kind: "set-mode", to: "Stopped" });
 
-    // Once Stopped, never loosens
     const r5 = evaluateRisk(
       r4.state,
       makeObs({ equity: 260_000_000n, mode: "Stopped", observedAt: t0 + 50, positions: [] }),
