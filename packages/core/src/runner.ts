@@ -1,0 +1,542 @@
+import {
+  RUN_MODES,
+  parseUnixSeconds,
+  type Decision,
+  type FeedId,
+  type Intent,
+  type LedgerSeq,
+  type Mandate,
+  type Observation,
+  type Outcome,
+  type PriceSource,
+  type PriceSourceKind,
+  type PriceTick,
+  type RunMode,
+  type RunModeSpec,
+  type Strategy,
+  type TokenAmount,
+  type UnixSeconds,
+  type Venue,
+  type VenueAdapter,
+  type Verdict,
+} from "./domain.js";
+import { InMemoryDecisionSink, type DecisionSink } from "./decision-log.js";
+import {
+  createHeartbeatController,
+  type HeartbeatController,
+  type HeartbeatRecord,
+  type HeartbeatSink,
+} from "./heartbeat.js";
+import type { MandateClient } from "./mandate.js";
+import {
+  createPriceSource,
+  type CreatePriceSourceOptions,
+  type ReplayPriceSource,
+} from "./prices/index.js";
+import {
+  evaluateRisk,
+  loadRiskStateFile,
+  saveRiskStateFile,
+  type RiskState,
+} from "./risk.js";
+import { SimulationError, type Signer, type StellarClient } from "./stellar.js";
+import { evaluateVerdict } from "./verdict.js";
+import {
+  computeEquity,
+  createVenueAdapter,
+  SimulatedVenueAdapter,
+  type SignedReportRecord,
+} from "./venues/index.js";
+
+export interface RunnerClock {
+  now(tick: PriceTick): UnixSeconds;
+}
+
+const CLOCK_REGISTRY: Readonly<Record<RunModeSpec["network"], () => RunnerClock>> = {
+  none: () => ({ now: (tick) => tick.observedAt }),
+  testnet: () => ({ now: () => parseUnixSeconds(Math.floor(Date.now() / 1000)) }),
+  "mainnet-read": () => ({ now: () => parseUnixSeconds(Math.floor(Date.now() / 1000)) }),
+};
+
+export interface MandateSnapshot {
+  readonly mandate: Mandate;
+  readonly idleBalance: TokenAmount;
+  readonly currentLedger?: LedgerSeq;
+}
+
+export interface MandateStateSource {
+  read(): Promise<MandateSnapshot>;
+}
+
+interface MandateStateFactoryInput {
+  readonly mandate: Mandate;
+  readonly adapter: VenueAdapter;
+  readonly mandateClient?: MandateClient;
+  readonly stellar?: StellarClient;
+}
+
+const MANDATE_STATE_REGISTRY: Readonly<
+  Record<RunModeSpec["execution"], (input: MandateStateFactoryInput) => MandateStateSource>
+> = {
+  simulated: ({ mandate, adapter }) => {
+    const sim = adapter as SimulatedVenueAdapter;
+    return {
+      async read(): Promise<MandateSnapshot> {
+        return {
+          mandate: {
+            ...mandate,
+            mode: sim.mode,
+            lifecycle: sim.lifecycle,
+          },
+          idleBalance: sim.idleBalance,
+        };
+      },
+    };
+  },
+  testnet: ({ mandateClient, stellar }) => {
+    if (!mandateClient || !stellar) {
+      throw new Error("Testnet mandate state source requires mandateClient and stellar");
+    }
+    return {
+      async read(): Promise<MandateSnapshot> {
+        const [mandate, { sequence }] = await Promise.all([
+          mandateClient.state(),
+          stellar.latestLedger(),
+        ]);
+        const idleBalance = await mandateClient.idleBalance(mandate.token);
+        return {
+          mandate,
+          idleBalance,
+          currentLedger: sequence,
+        };
+      },
+    };
+  },
+  none: ({ mandate }) => ({
+    async read(): Promise<MandateSnapshot> {
+      return {
+        mandate,
+        idleBalance: 0n as TokenAmount,
+      };
+    },
+  }),
+};
+
+interface TickStreamDriver {
+  drive(
+    source: PriceSource,
+    feedId: FeedId,
+    onTick: (tick: PriceTick) => Promise<void>,
+    shouldStop: () => boolean,
+    signal?: AbortSignal,
+  ): Promise<void>;
+}
+
+function driveAsyncSubscription(
+  source: PriceSource,
+  feedId: FeedId,
+  onTick: (tick: PriceTick) => Promise<void>,
+  shouldStop: () => boolean,
+  signal?: AbortSignal,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let busy = false;
+    let finished = false;
+    let unsub: (() => void) | null = null;
+    let activeWork: Promise<void> | null = null;
+
+    const finish = (err?: unknown) => {
+      if (finished) return;
+      finished = true;
+      unsub?.();
+      signal?.removeEventListener("abort", onAbort);
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const onAbort = () => {
+      if (activeWork) {
+        void activeWork.finally(() => finish());
+      } else {
+        finish();
+      }
+    };
+
+    if (signal?.aborted) {
+      finish();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    unsub = source.subscribe(feedId, (tick) => {
+      if (finished || busy || shouldStop() || signal?.aborted) return;
+      busy = true;
+      activeWork = onTick(tick)
+        .then(() => {
+          busy = false;
+          if (shouldStop() || signal?.aborted) {
+            finish();
+          }
+        })
+        .catch((err) => {
+          busy = false;
+          finish(err);
+        });
+    });
+  });
+}
+
+const TICK_DRIVER_REGISTRY: Readonly<Record<PriceSourceKind, TickStreamDriver>> = {
+  replay: {
+    async drive(source, feedId, onTick, shouldStop, signal): Promise<void> {
+      const replay = source as ReplayPriceSource;
+      const ticks = replay.ticksFor(feedId);
+      for (const tick of ticks) {
+        if (shouldStop() || signal?.aborted) break;
+        await onTick(tick);
+      }
+    },
+  },
+  live: { drive: driveAsyncSubscription },
+  scenario: { drive: driveAsyncSubscription },
+  mainnet: { drive: driveAsyncSubscription },
+};
+
+export interface RunnerOptions<S> {
+  readonly runMode: RunMode;
+  readonly mandate: Mandate;
+  readonly venue: Extract<Venue, { kind: "perp" }>;
+  readonly strategy: Strategy<S>;
+  readonly scenario?: string;
+  readonly fixturePath?: string;
+  readonly intervalMs?: number;
+  readonly maxTicks?: number;
+  readonly untilRoundTrip?: boolean;
+  readonly initialSimulatedBalance?: TokenAmount;
+  readonly decisionSink?: DecisionSink;
+  readonly heartbeatSink?: HeartbeatSink;
+  readonly riskStatePath?: string;
+  readonly initialRiskState?: RiskState | null;
+  readonly staleAfterSeconds?: number;
+  readonly priceSource?: PriceSource;
+  readonly priceSourceOptions?: CreatePriceSourceOptions;
+  readonly stellar?: StellarClient;
+  readonly mandateClient?: MandateClient;
+  readonly agentSigner?: Signer;
+  readonly reportSignerSeed?: Uint8Array;
+  readonly onDecision?: (decision: Decision) => void;
+  readonly onHeartbeat?: (record: HeartbeatRecord) => void;
+  readonly onSignedReport?: (record: SignedReportRecord) => void;
+  readonly signal?: AbortSignal;
+}
+
+export interface RunSummary {
+  readonly runMode: RunMode;
+  readonly ticksProcessed: number;
+  readonly decisionsLogged: number;
+  readonly opens: number;
+  readonly closes: number;
+  readonly modeChanges: number;
+  readonly roundTripComplete: boolean;
+  readonly finalEquity: TokenAmount;
+  readonly finalMode: Mandate["mode"];
+  readonly heartbeats: readonly HeartbeatRecord[];
+}
+
+export class Runner<S> {
+  private readonly options: RunnerOptions<S>;
+  private readonly spec: RunModeSpec;
+  private readonly priceSourceKind: PriceSourceKind;
+  private readonly priceSource: PriceSource;
+  private readonly adapter: VenueAdapter;
+  private readonly clock: RunnerClock;
+  private readonly stateSource: MandateStateSource;
+  private readonly heartbeat: HeartbeatController;
+  private readonly sink: DecisionSink;
+
+  private strategyState: S;
+  private riskState: RiskState | null;
+  private decisionSeq = 0;
+  private ticksProcessed = 0;
+  private opens = 0;
+  private closes = 0;
+  private modeChanges = 0;
+  private openedOnce = false;
+  private roundTripComplete = false;
+  private lastEquity: TokenAmount;
+  private lastMode: Mandate["mode"];
+
+  constructor(options: RunnerOptions<S>) {
+    this.options = options;
+    this.spec = RUN_MODES[options.runMode];
+    this.priceSourceKind = options.scenario ? "scenario" : this.spec.prices;
+    this.sink = options.decisionSink ?? new InMemoryDecisionSink();
+
+    this.priceSource =
+      options.priceSource ??
+      createPriceSource(this.priceSourceKind, {
+        intervalMs: options.intervalMs,
+        scenario: options.scenario,
+        fixturePath: options.fixturePath,
+        ...options.priceSourceOptions,
+      });
+
+    const handleSignedReport = (record: SignedReportRecord) => {
+      this.sink.saveLatestReport?.(record);
+      options.onSignedReport?.(record);
+    };
+
+    this.adapter = createVenueAdapter(this.spec.execution, {
+      venue: options.venue,
+      simulated: {
+        initialBalance: options.initialSimulatedBalance,
+        initialMode: options.mandate.mode,
+        initialLifecycle: options.mandate.lifecycle,
+      },
+      testnet:
+        options.stellar && options.mandateClient && options.agentSigner && options.reportSignerSeed
+          ? {
+              stellar: options.stellar,
+              mandateClient: options.mandateClient,
+              agentSigner: options.agentSigner,
+              reportSignerSeed: options.reportSignerSeed,
+              onSignedReport: handleSignedReport,
+            }
+          : undefined,
+    });
+
+    this.clock = CLOCK_REGISTRY[this.spec.network]();
+    this.stateSource = MANDATE_STATE_REGISTRY[this.spec.execution]({
+      mandate: options.mandate,
+      adapter: this.adapter,
+      mandateClient: options.mandateClient,
+      stellar: options.stellar,
+    });
+
+    this.heartbeat = createHeartbeatController(this.spec.execution, {
+      live:
+        options.stellar && options.mandateClient && options.agentSigner
+          ? {
+              stellar: options.stellar,
+              mandateClient: options.mandateClient,
+              agentSigner: options.agentSigner,
+              heartbeatLedgers: options.mandate.limits.heartbeatLedgers,
+              initialLastHeartbeatLedger: options.mandate.lastHeartbeatLedger,
+              sink: options.heartbeatSink,
+              onHeartbeat: options.onHeartbeat,
+            }
+          : undefined,
+    });
+
+    this.strategyState = options.strategy.init();
+    this.riskState =
+      options.initialRiskState !== undefined
+        ? options.initialRiskState
+        : options.riskStatePath
+          ? loadRiskStateFile(options.riskStatePath)
+          : null;
+    this.lastEquity = options.initialSimulatedBalance ?? (0n as TokenAmount);
+    this.lastMode = options.mandate.mode;
+  }
+
+  private nextDecisionId(): string {
+    this.decisionSeq += 1;
+    return `d-${String(this.decisionSeq).padStart(6, "0")}`;
+  }
+
+  private recordDecision(
+    at: UnixSeconds,
+    mandate: Mandate,
+    observation: Observation,
+    intent: Intent,
+    rationale: string,
+    verdict: Verdict,
+    outcome: Outcome,
+  ): Decision {
+    const decision: Decision = {
+      id: this.nextDecisionId(),
+      at,
+      mandate: mandate.id,
+      strategy: this.options.strategy.id,
+      runMode: this.options.runMode,
+      observation,
+      intent,
+      rationale,
+      verdict,
+      outcome,
+    };
+    this.sink.append(decision);
+    this.options.onDecision?.(decision);
+    return decision;
+  }
+
+  private async executeIntent(
+    mandate: Mandate,
+    obs: Observation,
+    intent: Intent,
+    snapshot: MandateSnapshot,
+    lossTripped: boolean,
+  ): Promise<{ verdict: Verdict; outcome: Outcome }> {
+    const verdict = evaluateVerdict(mandate, obs, intent, {
+      idleBalance: snapshot.idleBalance,
+      currentLedger: snapshot.currentLedger,
+      lossTripped,
+    });
+
+    if (intent.kind === "hold" || verdict.kind === "blocked") {
+      return { verdict, outcome: { kind: "skipped" } };
+    }
+
+    try {
+      const outcome = await this.adapter.execute(mandate, intent, obs.tick);
+      return { verdict, outcome };
+    } catch (err) {
+      if (err instanceof SimulationError) {
+        return {
+          verdict: { kind: "blocked", by: "chain", reason: err.message },
+          outcome: { kind: "skipped" },
+        };
+      }
+      throw err;
+    }
+  }
+
+  private isSuccessfulExecution(outcome: Outcome): boolean {
+    return (
+      outcome.kind === "simulated" ||
+      (outcome.kind === "submitted" && outcome.status === "SUCCESS")
+    );
+  }
+
+  async processTick(tick: PriceTick): Promise<void> {
+    const at = this.clock.now(tick);
+    let snapshot = await this.stateSource.read();
+    let positions = await this.adapter.positions(snapshot.mandate.id);
+    let equity = computeEquity(snapshot.idleBalance, positions, tick);
+    let obs: Observation = {
+      tick,
+      positions,
+      equity,
+      mode: snapshot.mandate.mode,
+    };
+
+    const riskEval = evaluateRisk(this.riskState, obs, snapshot.mandate.limits, at, {
+      staleAfterSeconds: this.options.staleAfterSeconds,
+    });
+    this.riskState = riskEval.state;
+    if (this.options.riskStatePath) {
+      saveRiskStateFile(this.options.riskStatePath, this.riskState);
+    }
+
+    if (riskEval.intent) {
+      const { verdict, outcome } = await this.executeIntent(
+        snapshot.mandate,
+        obs,
+        riskEval.intent,
+        snapshot,
+        this.riskState.lossTripped,
+      );
+      this.recordDecision(
+        at,
+        snapshot.mandate,
+        obs,
+        riskEval.intent,
+        riskEval.rationale,
+        verdict,
+        outcome,
+      );
+      if (this.isSuccessfulExecution(outcome)) {
+        this.modeChanges += 1;
+        snapshot = {
+          ...snapshot,
+          mandate: { ...snapshot.mandate, mode: riskEval.intent.to },
+        };
+        obs = { ...obs, mode: riskEval.intent.to };
+      }
+    }
+
+    const stratOut = this.options.strategy.decide(
+      this.strategyState,
+      obs,
+      snapshot.mandate.limits,
+    );
+    this.strategyState = stratOut.state;
+
+    const { verdict, outcome } = await this.executeIntent(
+      snapshot.mandate,
+      obs,
+      stratOut.intent,
+      snapshot,
+      this.riskState.lossTripped,
+    );
+    this.recordDecision(
+      at,
+      snapshot.mandate,
+      obs,
+      stratOut.intent,
+      stratOut.rationale,
+      verdict,
+      outcome,
+    );
+
+    if (this.isSuccessfulExecution(outcome)) {
+      if (stratOut.intent.kind === "open") {
+        this.opens += 1;
+        this.openedOnce = true;
+      } else if (stratOut.intent.kind === "reduce") {
+        this.closes += 1;
+      }
+    }
+
+    // Re-evaluate final equity/positions after trade execution so summary and untilRoundTrip are exact.
+    if (this.isSuccessfulExecution(outcome) && stratOut.intent.kind !== "hold") {
+      snapshot = await this.stateSource.read();
+      positions = await this.adapter.positions(snapshot.mandate.id);
+      equity = computeEquity(snapshot.idleBalance, positions, tick);
+      if (this.openedOnce && this.closes > 0 && positions.length === 0) {
+        this.roundTripComplete = true;
+      }
+    }
+
+    this.lastEquity = equity;
+    this.lastMode = snapshot.mandate.mode;
+    this.ticksProcessed += 1;
+  }
+
+  private shouldStop(): boolean {
+    if (this.options.untilRoundTrip && this.roundTripComplete) return true;
+    if (this.options.maxTicks !== undefined && this.ticksProcessed >= this.options.maxTicks) {
+      return true;
+    }
+    return false;
+  }
+
+  async run(): Promise<RunSummary> {
+    this.heartbeat.start();
+    const driver = TICK_DRIVER_REGISTRY[this.priceSourceKind];
+    try {
+      await driver.drive(
+        this.priceSource,
+        this.options.venue.feedId,
+        (tick) => this.processTick(tick),
+        () => this.shouldStop(),
+        this.options.signal,
+      );
+    } finally {
+      await this.heartbeat.stop();
+    }
+
+    return {
+      runMode: this.options.runMode,
+      ticksProcessed: this.ticksProcessed,
+      decisionsLogged: this.decisionSeq,
+      opens: this.opens,
+      closes: this.closes,
+      modeChanges: this.modeChanges,
+      roundTripComplete: this.roundTripComplete,
+      finalEquity: this.lastEquity,
+      finalMode: this.lastMode,
+      heartbeats: this.heartbeat.records(),
+    };
+  }
+}

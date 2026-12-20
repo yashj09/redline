@@ -221,11 +221,31 @@ export class StellarClient {
   readonly rpcUrl: string;
   readonly networkPassphrase: string;
   readonly server: rpc.Server;
+  private readonly signerLocks = new Map<AccountId, Promise<void>>();
 
   constructor(options: StellarClientOptions = {}) {
     this.rpcUrl = options.rpcUrl ?? TESTNET_RPC_URL;
     this.networkPassphrase = options.networkPassphrase ?? Networks.TESTNET;
     this.server = new rpc.Server(this.rpcUrl);
+  }
+
+  private async withSignerLock<T>(address: AccountId, fn: () => Promise<T>): Promise<T> {
+    const prev = this.signerLocks.get(address) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    this.signerLocks.set(address, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.signerLocks.get(address) === tail) {
+        this.signerLocks.delete(address);
+      }
+    }
   }
 
   async latestLedger(): Promise<{ sequence: LedgerSeq; closeTime: UnixSeconds }> {
@@ -296,6 +316,15 @@ export class StellarClient {
   }
 
   async submitOperation(
+    signer: Signer,
+    op: xdr.Operation,
+    opts: { classic?: boolean; pollAttempts?: number; fee?: string; timeoutSec?: number } = {},
+  ): Promise<TxSubmissionResult> {
+    // Serialize per-account submissions so independent heartbeat and trading loops never race on sequence numbers.
+    return this.withSignerLock(signer.address, () => this.submitOperationUnlocked(signer, op, opts));
+  }
+
+  private async submitOperationUnlocked(
     signer: Signer,
     op: xdr.Operation,
     opts: { classic?: boolean; pollAttempts?: number; fee?: string; timeoutSec?: number } = {},
