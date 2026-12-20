@@ -47,12 +47,19 @@
     "mandateGateOverCapFailed": "ba0c8546510f73c5cabc75d4da58e7e6810f42faf81a2592cb51ccf40f903394",
     "mandateGateAgentReduceOnly": "d91d942f2f3c4859fd7311d521473f6a1f9feb0d66ccbb29750ad6b24d794cf9",
     "mandateGateReduceOnlyFailed": "2930331a303c45cff0e5d014a533a98ada818026169ede1e79c85a5446f85531",
-    "mandateGateUnwind": "83c06fc7e85754aa3c95569d4b9bb5cf052a979b5650558d8a0d0b60da65e462"
+    "mandateGateUnwind": "83c06fc7e85754aa3c95569d4b9bb5cf052a979b5650558d8a0d0b60da65e462",
+    "mandateDeployDay3": "5f73a8100c98c7e7fe724d892849cadbbab79929c441ba1e46cb046d9365aa51",
+    "day3Deposit": "a01f84d33d51d50535e2410af5814a13f2e06ab7b507616a74493de1bf102a87",
+    "day3Arm": "63e83bc60f380faa706b9100a02b83c4a66bb15d1e94a490903e0032ea85c81f",
+    "day3Heartbeat": "d0c6cbb236f4bc8a55a2a3834ece7d9355e43ff51a6ca4309957936f15449017",
+    "day3Open": "3f6f1a792acb791c0ed8de0bc2301718d565ea12f2312b1be7321dcf00c3a72b",
+    "day3Close": "89641a7f3b9e210d670f2527321058f2b4cc19f4efc6bedd50594b770ad276c5"
   },
   "mandate": {
     "wasmHash": "f11fbd70ec3bd8c866f86bd44fa9598d9ac48a7b3151c7d7f4f575672d891a84",
     "instances": {
-      "gate": "CCVHJS4CY7GR76WGSJRPBFWVKF4IQ33ANHR7CDBT5D4JBMANDZQA64GW"
+      "gate": "CCVHJS4CY7GR76WGSJRPBFWVKF4IQ33ANHR7CDBT5D4JBMANDZQA64GW",
+      "day3": "CDFABABG4VHE2QTFKYY3DZC6MXVVCUNCK2LXSU3B6PR24QUALVZZCKSM"
     }
   }
 }
