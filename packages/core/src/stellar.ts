@@ -1,0 +1,376 @@
+// RPC simulation, keystore signer, and submission helpers adapted from Portage (MIT).
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import {
+  Account,
+  Address as SdkAddress,
+  Asset,
+  Contract,
+  Keypair,
+  Networks,
+  Operation,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  xdr,
+  type Transaction,
+} from "@stellar/stellar-sdk";
+import {
+  parseAccountId,
+  parseLedgerSeq,
+  parseTokenAmount,
+  parseTxHash,
+  parseUnixSeconds,
+  type AccountId,
+  type Address,
+  type ContractId,
+  type LedgerSeq,
+  type PriceTick,
+  type TokenAmount,
+  type TxHash,
+  type UnixSeconds,
+} from "./domain.js";
+import { encodeReport, reportAt, signReport } from "./report.js";
+
+export const TESTNET_RPC_URL = "https://soroban-testnet.stellar.org";
+export const FRIENDBOT_URL = "https://friendbot.stellar.org";
+export const TESTNET_USDC_ISSUER = "GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56";
+export const TESTNET_USDC_ASSET = new Asset("USDC", TESTNET_USDC_ISSUER);
+export const STROOPS = 10_000_000n;
+export const MAX_I128 = (1n << 127n) - 1n;
+
+export const MANDATE_ERROR_NAMES: Readonly<Record<number, string>> = {
+  1: "NotOwner",
+  2: "NotAgent",
+  3: "NotActive",
+  4: "ModeForbids",
+  5: "ModeLoosenByAgent",
+  6: "VenueNotAllowed",
+  7: "OrderTooLarge",
+  8: "LeverageTooHigh",
+  9: "PositionTooLarge",
+  10: "Expired",
+  11: "NotUnwindable",
+  12: "InvalidLimits",
+  13: "MissingPrice",
+  14: "InsufficientBalance",
+};
+
+export const ZENEX_ERROR_NAMES: Readonly<Record<number, string>> = {
+  713: "InsufficientMargin",
+  714: "UtilizationExceeded",
+  720: "PositionNotFound",
+  721: "NotionalLocked",
+  722: "NotLiquidatable",
+  731: "OrderExpired",
+  740: "StalePrice",
+  741: "PriceBoundExceeded",
+};
+
+export function formatContractError(code: number): string {
+  const name = MANDATE_ERROR_NAMES[code] ?? ZENEX_ERROR_NAMES[code];
+  return name ? `#${code} ${name}` : `#${code}`;
+}
+
+export function extractContractErrorCode(message: string): number | null {
+  const match = message.match(/Error\(Contract,\s*#(\d+)\)/);
+  if (!match?.[1]) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+export function decodeDiagnosticContractError(diagEventsXdr: readonly string[]): {
+  contractErrorCode: number | null;
+  details: string[];
+} {
+  const details: string[] = [];
+  let contractErrorCode: number | null = null;
+  for (const b64 of diagEventsXdr) {
+    try {
+      const diag = xdr.DiagnosticEvent.fromXDR(b64, "base64");
+      const body = diag.event.body.value;
+      const topics = body.topics;
+      const firstTopic = topics[0];
+      if (firstTopic && firstTopic.type === "scvSymbol" && firstTopic.value.toString() === "error") {
+        const errVal = topics[1];
+        const msg = (() => {
+          try {
+            return JSON.stringify(scValToNative(body.data));
+          } catch {
+            return body.data.type;
+          }
+        })();
+        if (errVal && errVal.type === "scvError") {
+          const scErr = errVal.value;
+          if (scErr.type === "sceContract") {
+            contractErrorCode = scErr.value;
+            details.push(`Error(Contract, ${formatContractError(contractErrorCode)}): ${msg}`);
+          } else {
+            details.push(`Error(${scErr.type}): ${msg}`);
+          }
+        }
+      }
+    } catch {
+      // Ignore unparseable diagnostic events.
+    }
+  }
+  return { contractErrorCode, details };
+}
+
+export class SimulationError extends Error {
+  readonly contractErrorCode: number | null;
+  readonly rawSimulationError: string;
+
+  constructor(message: string, rawSimulationError: string) {
+    super(message);
+    this.name = "SimulationError";
+    this.rawSimulationError = rawSimulationError;
+    this.contractErrorCode = extractContractErrorCode(rawSimulationError);
+  }
+}
+
+export interface Signer {
+  readonly address: AccountId;
+  sign(tx: Transaction): Transaction;
+}
+
+export function keypairSigner(kp: Keypair): Signer {
+  return {
+    address: parseAccountId(kp.publicKey()),
+    sign(tx) {
+      tx.sign(kp);
+      return tx;
+    },
+  };
+}
+
+export function stellarCliSigner(identity: string, network = "testnet"): Signer {
+  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/.test(identity) || /^S[A-Z2-7]{55}$/.test(identity)) {
+    throw new TypeError("Pass a stellar-cli keystore alias, not a raw secret key");
+  }
+  const address = parseAccountId(
+    execFileSync("stellar", ["keys", "address", identity], { encoding: "utf8" }).trim(),
+  );
+  return {
+    address,
+    sign(tx) {
+      const signedXdr = execFileSync(
+        "stellar",
+        ["tx", "sign", "--network", network, "--sign-with-key", identity],
+        { input: tx.toXDR(), encoding: "utf8" },
+      ).trim();
+      return TransactionBuilder.fromXDR(signedXdr, Networks.TESTNET) as Transaction;
+    },
+  };
+}
+
+export const scAddress = (id: string): xdr.ScVal => new SdkAddress(id).toScVal();
+export const scI128 = (value: bigint): xdr.ScVal => nativeToScVal(value, { type: "i128" });
+export const scU32 = (value: number): xdr.ScVal => nativeToScVal(value, { type: "u32" });
+export const scBool = (value: boolean): xdr.ScVal => xdr.ScVal.scvBool(value);
+export const scBytes = (bytes: Uint8Array): xdr.ScVal => xdr.ScVal.scvBytes(Buffer.from(bytes));
+export const scSymbol = (sym: string): xdr.ScVal => xdr.ScVal.scvSymbol(sym);
+export const scStruct = (fields: Record<string, xdr.ScVal>): xdr.ScVal =>
+  xdr.ScVal.scvMap(
+    Object.keys(fields)
+      .sort()
+      .map((key) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(key), val: fields[key]! })),
+  );
+
+export async function fundFriendbot(publicKey: AccountId): Promise<void> {
+  const res = await fetch(`${FRIENDBOT_URL}?addr=${encodeURIComponent(publicKey)}`);
+  if (!res.ok) {
+    throw new Error(`Friendbot failed for ${publicKey}: ${res.status} ${await res.text()}`);
+  }
+}
+
+export function loadReportSignerSeed(filePath: string): Uint8Array {
+  const parsed = JSON.parse(readFileSync(filePath, "utf8")) as { seedHex?: string };
+  if (!parsed.seedHex || !/^[0-9a-f]{64}$/i.test(parsed.seedHex)) {
+    throw new Error(`Invalid report signer file at ${filePath}`);
+  }
+  return Uint8Array.from(Buffer.from(parsed.seedHex, "hex"));
+}
+
+export interface TxSubmissionResult {
+  readonly txHash: TxHash;
+  readonly status: "SUCCESS" | "FAILED";
+  readonly ledger?: LedgerSeq;
+  readonly returnValue?: unknown;
+  readonly contractErrorCode?: number;
+  readonly error?: string;
+}
+
+export interface RawGetTransactionResult {
+  readonly status: string;
+  readonly ledger?: number;
+  readonly diagnosticEventsXdr?: string[];
+  readonly events?: {
+    readonly contractEventsXdr?: string[][];
+    readonly diagnosticEventsXdr?: string[];
+  };
+}
+
+export interface StellarClientOptions {
+  readonly rpcUrl?: string;
+  readonly networkPassphrase?: string;
+}
+
+export class StellarClient {
+  readonly rpcUrl: string;
+  readonly networkPassphrase: string;
+  readonly server: rpc.Server;
+
+  constructor(options: StellarClientOptions = {}) {
+    this.rpcUrl = options.rpcUrl ?? TESTNET_RPC_URL;
+    this.networkPassphrase = options.networkPassphrase ?? Networks.TESTNET;
+    this.server = new rpc.Server(this.rpcUrl);
+  }
+
+  async latestLedger(): Promise<{ sequence: LedgerSeq; closeTime: UnixSeconds }> {
+    const latest = await this.server.getLatestLedger();
+    const ledgers = await this.server.getLedgers({
+      startLedger: latest.sequence,
+      pagination: { limit: 1 },
+    });
+    const first = ledgers.ledgers[0];
+    if (!first) {
+      throw new Error(`Could not fetch ledger close time for sequence ${latest.sequence}`);
+    }
+    return {
+      sequence: parseLedgerSeq(latest.sequence),
+      closeTime: parseUnixSeconds(Number(first.ledgerCloseTime)),
+    };
+  }
+
+  async buildSignedPriceReport(
+    tick: PriceTick,
+    seed: Uint8Array,
+  ): Promise<{ signed: Uint8Array; closeTime: UnixSeconds }> {
+    const { closeTime } = await this.latestLedger();
+    const body = encodeReport(reportAt(tick, closeTime));
+    return {
+      signed: signReport(body, seed),
+      closeTime,
+    };
+  }
+
+  async readContract<T>(contractId: ContractId, method: string, ...args: xdr.ScVal[]): Promise<T> {
+    const dummy = Keypair.random().publicKey();
+    const tx = new TransactionBuilder(new Account(dummy, "0"), {
+      fee: "1000",
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(new Contract(contractId).call(method, ...args))
+      .setTimeout(60)
+      .build();
+    const sim = await this.server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) {
+      const code = extractContractErrorCode(sim.error);
+      const suffix = code !== null ? ` (${formatContractError(code)})` : "";
+      throw new SimulationError(`Simulate ${contractId}.${method} failed${suffix}: ${sim.error}`, sim.error);
+    }
+    if (!sim.result) {
+      throw new Error(`Simulate ${contractId}.${method} returned no result`);
+    }
+    return scValToNative(sim.result.retval) as T;
+  }
+
+  async tokenBalance(tokenId: ContractId, holder: Address): Promise<TokenAmount> {
+    const raw = await this.readContract<bigint>(tokenId, "balance", scAddress(holder));
+    return parseTokenAmount(raw);
+  }
+
+  async fetchRawTransaction(hash: TxHash): Promise<RawGetTransactionResult> {
+    const res = await fetch(this.rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: { hash } }),
+    });
+    if (!res.ok) {
+      throw new Error(`RPC getTransaction HTTP ${res.status} for ${hash}`);
+    }
+    const json = (await res.json()) as { result: RawGetTransactionResult };
+    return json.result;
+  }
+
+  async submitOperation(
+    signer: Signer,
+    op: xdr.Operation,
+    opts: { classic?: boolean; pollAttempts?: number; fee?: string; timeoutSec?: number } = {},
+  ): Promise<TxSubmissionResult> {
+    const acct = await this.server.getAccount(signer.address);
+    const built = new TransactionBuilder(acct, {
+      fee: opts.fee ?? "100000",
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(op)
+      .setTimeout(opts.timeoutSec ?? 120)
+      .build();
+
+    let prepared: Transaction;
+    if (opts.classic) {
+      prepared = built;
+    } else {
+      const sim = await this.server.simulateTransaction(built);
+      if (rpc.Api.isSimulationError(sim)) {
+        const code = extractContractErrorCode(sim.error);
+        const suffix = code !== null ? ` (${formatContractError(code)})` : "";
+        throw new SimulationError(`Transaction simulation failed${suffix}: ${sim.error}`, sim.error);
+      }
+      prepared = rpc.assembleTransaction(built, sim).build() as Transaction;
+    }
+
+    const signed = signer.sign(prepared);
+    const sent = await this.server.sendTransaction(signed);
+    const txHash = parseTxHash(sent.hash);
+    if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
+      return {
+        txHash,
+        status: "FAILED",
+        error: `sendTransaction=${sent.status}: ${sent.errorResult?.result.type ?? "unknown"}`,
+      };
+    }
+
+    const polled = await this.server.pollTransaction(txHash, { attempts: opts.pollAttempts ?? 45 });
+    const ledger = "ledger" in polled && typeof polled.ledger === "number" ? parseLedgerSeq(polled.ledger) : undefined;
+
+    if (polled.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      const returnValue = polled.returnValue ? scValToNative(polled.returnValue) : undefined;
+      return {
+        txHash,
+        status: "SUCCESS",
+        ledger,
+        returnValue,
+      };
+    }
+
+    const rawTx = await this.fetchRawTransaction(txHash);
+    const diagXdrs = rawTx.diagnosticEventsXdr ?? rawTx.events?.diagnosticEventsXdr ?? [];
+    const { contractErrorCode, details } = decodeDiagnosticContractError(diagXdrs);
+    const error =
+      contractErrorCode !== null
+        ? `Contract error ${formatContractError(contractErrorCode)}${details.length > 0 ? `: ${details.join("; ")}` : ""}`
+        : `Transaction ${polled.status}${details.length > 0 ? `: ${details.join("; ")}` : ""}`;
+
+    return {
+      txHash,
+      status: "FAILED",
+      ledger,
+      contractErrorCode: contractErrorCode ?? undefined,
+      error,
+    };
+  }
+
+  async ensureTrustline(
+    signer: Signer,
+    asset: Asset = TESTNET_USDC_ASSET,
+  ): Promise<TxSubmissionResult> {
+    return this.submitOperation(signer, Operation.changeTrust({ asset }), { classic: true });
+  }
+}
+
+export function txExplorerUrl(txHash: TxHash): string {
+  return `https://stellar.expert/explorer/testnet/tx/${txHash}`;
+}
