@@ -1,10 +1,20 @@
-import { describe, expect, it } from "vitest";
-import { parseFeedId, parseUnixSeconds, type PriceTick } from "../domain.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  parseBps,
+  parseFeedId,
+  parseLedgerSeq,
+  parseTokenAmount,
+  parseUnixSeconds,
+  type Limits,
+  type PriceTick,
+} from "../domain.js";
+import { evaluateRisk } from "../risk.js";
 import {
   createPriceSource,
   decimalToPrice18,
   fetchLiveXlmPrice,
   getScenario,
+  LivePriceSource,
   loadCandleFixture,
   parseCoinbaseSpot,
   parseHorizonOrderBook,
@@ -14,6 +24,19 @@ import {
 } from "./index.js";
 
 const XLM_FEED = parseFeedId("000358cb12b1f5bbeca8b5b4666025a40b15520af1f82516ee2fb9a335055e9a");
+
+function replayLimits(): Limits {
+  return {
+    venues: [],
+    maxOrderNotional: parseTokenAmount(200_000_000n),
+    maxPositionNotional: parseTokenAmount(400_000_000n),
+    maxLeverageBps: parseBps(50_000),
+    expiresAtLedger: parseLedgerSeq(1_000_000),
+    heartbeatLedgers: 60,
+    unwindBounty: parseTokenAmount(1_000_000n),
+    loss: { maxDailyLoss: parseTokenAmount(50_000_000n), maxDrawdownBps: parseBps(2_000) },
+  };
+}
 
 const RECORDED_HORIZON_PAYLOAD = {
   bids: [{ price: "0.1184893", amount: "0.1291917" }],
@@ -128,5 +151,36 @@ describe("replay price source and registry", () => {
     expect(emitted.length).toBe(10);
     expect(emitted.every((t) => t.source === "replay" && t.scenario === undefined)).toBe(true);
     expect(src.latest(XLM_FEED)).toEqual(emitted[9]);
+  });
+});
+
+describe("live price source when every upstream fails", () => {
+  it("re-emits the last good tick with its original timestamp, which the risk engine pauses on", async () => {
+    let up = true;
+    const firstAt = 1_797_770_000;
+    const src = new LivePriceSource({
+      intervalMs: 10,
+      now: () => parseUnixSeconds(firstAt),
+      fetchFn: async () =>
+        up
+          ? { ok: true, status: 200, json: async () => RECORDED_COINBASE_PAYLOAD }
+          : { ok: false, status: 503, json: async () => ({}) },
+    });
+    const seen: PriceTick[] = [];
+    const unsub = src.subscribe(XLM_FEED, (t) => {
+      seen.push(t);
+      up = false;
+    });
+    await vi.waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(2));
+    unsub();
+
+    expect(seen[1]).toEqual(seen[0]);
+    const risk = evaluateRisk(
+      null,
+      { tick: seen[1]!, positions: [], equity: parseTokenAmount(200_000_000n), mode: "Normal" },
+      replayLimits(),
+      parseUnixSeconds(firstAt + 120),
+    );
+    expect(risk.intent).toEqual({ kind: "set-mode", to: "Paused" });
   });
 });

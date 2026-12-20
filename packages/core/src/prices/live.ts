@@ -193,6 +193,11 @@ export class LivePriceSource implements PriceSource {
         void this.pollOnce(feedId)
           .catch((err) => {
             this.onError?.(err);
+            // Re-emit the last good tick, unchanged, so the risk engine sees its age and can pause.
+            const last = this.latestByFeed.get(feedId);
+            if (last) {
+              for (const fn of this.listeners.get(feedId) ?? []) fn(last);
+            }
           })
           .finally(() => {
             this.inflight.delete(feedId);
