@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import { parseFeedId, parseUnixSeconds, type PriceTick } from "../domain.js";
+import {
+  createPriceSource,
+  decimalToPrice18,
+  fetchLiveXlmPrice,
+  getScenario,
+  loadCandleFixture,
+  parseCoinbaseSpot,
+  parseHorizonOrderBook,
+  price18ToDecimal,
+  ReplayPriceSource,
+  ScenarioPriceSource,
+} from "./index.js";
+
+const XLM_FEED = parseFeedId("000358cb12b1f5bbeca8b5b4666025a40b15520af1f82516ee2fb9a335055e9a");
+
+const RECORDED_HORIZON_PAYLOAD = {
+  bids: [{ price: "0.1184893", amount: "0.1291917" }],
+  asks: [{ price: "0.1186718", amount: "286.8537518" }],
+};
+
+const RECORDED_COINBASE_PAYLOAD = {
+  data: { amount: "0.118515", base: "XLM", currency: "USD" },
+};
+
+describe("price parsing (no network)", () => {
+  it("parses a recorded Horizon SDEX order book into bid/ask/mid with source live", () => {
+    const tick = parseHorizonOrderBook(RECORDED_HORIZON_PAYLOAD, XLM_FEED, parseUnixSeconds(1_797_770_000));
+    expect(tick.source).toBe("live");
+    expect(tick.scenario).toBeUndefined();
+    expect(tick.bid).toBe(118_489_300_000_000_000n);
+    expect(tick.ask).toBe(118_671_800_000_000_000n);
+    expect(tick.price).toBe((tick.bid + tick.ask) / 2n);
+    expect(tick.bid <= tick.price && tick.price <= tick.ask).toBe(true);
+    expect(price18ToDecimal(tick.price, 4)).toBe("0.1185");
+  });
+
+  it("parses a recorded Coinbase spot payload with symmetric spread", () => {
+    const tick = parseCoinbaseSpot(RECORDED_COINBASE_PAYLOAD, XLM_FEED, parseUnixSeconds(1_797_770_000));
+    expect(tick.source).toBe("live");
+    expect(tick.price).toBe(118_515_000_000_000_000n);
+    expect(tick.bid < tick.price && tick.price < tick.ask).toBe(true);
+  });
+
+  it("falls back to Coinbase when Horizon fails", async () => {
+    const calls: string[] = [];
+    const tick = await fetchLiveXlmPrice(XLM_FEED, {
+      now: () => parseUnixSeconds(1_797_770_001),
+      fetchFn: async (url) => {
+        calls.push(url);
+        if (url.includes("horizon")) {
+          return { ok: false, status: 503, json: async () => ({}) };
+        }
+        return { ok: true, status: 200, json: async () => RECORDED_COINBASE_PAYLOAD };
+      },
+    });
+    expect(calls.length).toBe(2);
+    expect(tick.source).toBe("live");
+    expect(tick.price).toBe(118_515_000_000_000_000n);
+  });
+});
+
+describe("scenario price source", () => {
+  const anchorTick: PriceTick = {
+    feedId: XLM_FEED,
+    price: decimalToPrice18("0.1200"),
+    bid: decimalToPrice18("0.1199"),
+    ask: decimalToPrice18("0.1201"),
+    observedAt: parseUnixSeconds(1_797_770_000),
+    source: "live",
+  };
+
+  it("labels every scenario tick with source=scenario and scenario name", async () => {
+    let clock = 1_797_770_000;
+    const src = new ScenarioPriceSource({
+      scenario: "crash",
+      anchorFetcher: async () => anchorTick,
+      now: () => parseUnixSeconds(clock),
+    });
+
+    const t0 = await src.pollOnce(XLM_FEED);
+    expect(t0.source).toBe("scenario");
+    expect(t0.scenario).toBe("crash");
+    expect(t0.price).toBe(anchorTick.price);
+
+    clock += 60;
+    const t60 = await src.pollOnce(XLM_FEED);
+    expect(t60.source).toBe("scenario");
+    expect(t60.scenario).toBe("crash");
+    // -15% from 0.1200 = 0.1020
+    expect(t60.price).toBe(decimalToPrice18("0.1020"));
+    expect(t60.bid <= t60.price && t60.price <= t60.ask).toBe(true);
+
+    clock += 30;
+    const t90 = await src.pollOnce(XLM_FEED);
+    expect(t90.price).toBe(t60.price);
+  });
+
+  it("round-trip scenario ramps up then reverses down past the 30s lock window", () => {
+    const rt = getScenario("round-trip");
+    expect(rt.multiplierAt(0)).toBe(1);
+    expect(rt.multiplierAt(35)).toBeCloseTo(1.04, 5);
+    expect(rt.multiplierAt(50)).toBeGreaterThan(1.03);
+    expect(rt.multiplierAt(105)).toBeCloseTo(0.95, 5);
+  });
+
+  it("rejects unknown scenarios", () => {
+    expect(() => getScenario("nonexistent")).toThrow(/Unknown scenario/);
+  });
+});
+
+describe("replay price source and registry", () => {
+  it("loads the bundled historical XLM/USD fixture deterministically", () => {
+    const fixture = loadCandleFixture();
+    expect(fixture.symbol).toBe("XLM-USD");
+    expect(fixture.source).toContain("Coinbase");
+    expect(fixture.candles.length).toBeGreaterThan(100);
+
+    const src = createPriceSource("replay") as ReplayPriceSource;
+    expect(src.kind).toBe("replay");
+    const emitted: PriceTick[] = [];
+    const unsub = src.subscribe(XLM_FEED, (t) => emitted.push(t));
+    const count = src.emitAll(XLM_FEED, 10);
+    unsub();
+
+    expect(count).toBe(10);
+    expect(emitted.length).toBe(10);
+    expect(emitted.every((t) => t.source === "replay" && t.scenario === undefined)).toBe(true);
+    expect(src.latest(XLM_FEED)).toEqual(emitted[9]);
+  });
+});
