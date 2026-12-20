@@ -5,3 +5,6 @@ export * from "./stellar.js";
 export * from "./mandate.js";
 export * from "./deployments.js";
 export * from "./venues/index.js";
+export * from "./risk.js";
+export * from "./verdict.js";
+export * from "./strategies/index.js";
