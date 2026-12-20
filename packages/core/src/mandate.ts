@@ -50,8 +50,8 @@ export interface MandateDecodeOptions {
 }
 
 export const DEFAULT_LOSS_LIMITS: LossLimits = {
-  maxDailyLoss: parseTokenAmount(2_000_000n), // 0.20 USDC default off-chain cap unless configured
-  maxDrawdownBps: parseBps(1_000), // 10%
+  maxDailyLoss: parseTokenAmount(50_000_000n), // 5.00 USDC
+  maxDrawdownBps: parseBps(1_500), // 15%
 };
 
 export const DEFAULT_STRATEGY_ID: StrategyId = parseStrategyId("trend-follower");

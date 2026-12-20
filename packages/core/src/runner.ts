@@ -62,6 +62,7 @@ export interface MandateSnapshot {
   readonly mandate: Mandate;
   readonly idleBalance: TokenAmount;
   readonly currentLedger?: LedgerSeq;
+  readonly ledgerCloseTime?: UnixSeconds;
 }
 
 export interface MandateStateSource {
@@ -99,7 +100,7 @@ const MANDATE_STATE_REGISTRY: Readonly<
     }
     return {
       async read(): Promise<MandateSnapshot> {
-        const [mandate, { sequence }] = await Promise.all([
+        const [mandate, { sequence, closeTime }] = await Promise.all([
           mandateClient.state(),
           stellar.latestLedger(),
         ]);
@@ -108,6 +109,7 @@ const MANDATE_STATE_REGISTRY: Readonly<
           mandate,
           idleBalance,
           currentLedger: sequence,
+          ledgerCloseTime: closeTime,
         };
       },
     };
@@ -380,6 +382,7 @@ export class Runner<S> {
     const verdict = evaluateVerdict(mandate, obs, intent, {
       idleBalance: snapshot.idleBalance,
       currentLedger: snapshot.currentLedger,
+      ledgerCloseTime: snapshot.ledgerCloseTime,
       lossTripped,
     });
 

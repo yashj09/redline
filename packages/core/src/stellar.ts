@@ -145,6 +145,10 @@ export function keypairSigner(kp: Keypair): Signer {
   };
 }
 
+export function createEphemeralSigner(): Signer {
+  return keypairSigner(Keypair.random());
+}
+
 export function stellarCliSigner(identity: string, network = "testnet"): Signer {
   if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/.test(identity) || /^S[A-Z2-7]{55}$/.test(identity)) {
     throw new TypeError("Pass a stellar-cli keystore alias, not a raw secret key");

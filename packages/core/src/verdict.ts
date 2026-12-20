@@ -6,6 +6,7 @@ import {
   type Mandate,
   type Observation,
   type TokenAmount,
+  type UnixSeconds,
   type Verdict,
 } from "./domain.js";
 import { hasExecFeeReserveForOpen, requiredExecFeeReserve } from "./risk.js";
@@ -16,6 +17,7 @@ const LEVERAGE_BPS_DENOM = 10_000n;
 export interface VerdictContext {
   readonly idleBalance: TokenAmount;
   readonly currentLedger?: LedgerSeq;
+  readonly ledgerCloseTime?: UnixSeconds;
   readonly execFee?: TokenAmount;
   readonly lossTripped?: boolean;
 }
@@ -149,11 +151,12 @@ export function evaluateVerdict(
       reason: `no open ${intent.side} position on ${intent.market} to reduce`,
     };
   }
-  if (obs.tick.observedAt <= existing.unlocksAt) {
+  const effectiveTime = ctx.ledgerCloseTime ?? obs.tick.observedAt;
+  if (effectiveTime <= existing.unlocksAt) {
     return {
       kind: "blocked",
       by: "chain",
-      reason: `position locked until ${existing.unlocksAt} (observedAt=${obs.tick.observedAt})`,
+      reason: `position locked until ${existing.unlocksAt} (now=${effectiveTime})`,
     };
   }
   if (ctx.idleBalance < execFee) {
