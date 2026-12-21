@@ -1,0 +1,190 @@
+import { signStellarXdr } from "./wallet";
+import {
+  parseConsoleMeta,
+  parseConsoleState,
+  parseContractId,
+  parseDecisionView,
+  parseTxRecord,
+  parseUnwindResult,
+  type ConsoleMeta,
+  type ConsoleState,
+  type ContractId,
+  type DecisionView,
+  type Mode,
+  type TxRecord,
+  type UnwindResult,
+} from "./wire";
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { "content-type": "application/json", ...init?.headers },
+    ...init,
+  });
+  const text = await res.text();
+  let json: unknown = {};
+  if (text) {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error(`Invalid JSON response (${res.status}): ${text.slice(0, 120)}`);
+    }
+  }
+  if (!res.ok) {
+    const errObj = json as { error?: string };
+    throw new Error(errObj.error ?? `Request failed with HTTP ${res.status}`);
+  }
+  return json as T;
+}
+
+export async function fetchConsoleState(): Promise<ConsoleState> {
+  const raw = await requestJson<unknown>("/api/state");
+  return parseConsoleState(raw);
+}
+
+export async function fetchConsoleMeta(): Promise<ConsoleMeta> {
+  const raw = await requestJson<unknown>("/api/meta");
+  return parseConsoleMeta(raw);
+}
+
+export async function fetchDecisions(mandateId?: ContractId, limit = 100): Promise<DecisionView[]> {
+  const params = new URLSearchParams();
+  if (mandateId) params.set("mandate", mandateId);
+  params.set("limit", String(limit));
+  const raw = await requestJson<unknown[]>(`/api/decisions?${params.toString()}`);
+  return raw.map(parseDecisionView);
+}
+
+export async function createDemoOwner(): Promise<{
+  owner: { address: string; kind: "demo" };
+  txs: TxRecord[];
+}> {
+  const raw = await requestJson<{ owner: { address: string; kind: "demo" }; txs: unknown[] }>(
+    "/api/demo/owner",
+    { method: "POST", body: "{}" },
+  );
+  return {
+    owner: raw.owner,
+    txs: (raw.txs ?? []).map(parseTxRecord),
+  };
+}
+
+export async function connectWalletOwnerApi(address: string): Promise<void> {
+  await requestJson("/api/owner/connect", {
+    method: "POST",
+    body: JSON.stringify({ address }),
+  });
+}
+
+export interface LimitsPayload {
+  readonly maxOrderNotional: string;
+  readonly maxPositionNotional: string;
+  readonly maxLeverageBps: number;
+  readonly expiresInLedgers: number;
+  readonly heartbeatLedgers: number;
+  readonly unwindBounty: string;
+  readonly maxDailyLoss: string;
+  readonly maxDrawdownBps: number;
+}
+
+export type OwnerActionPayload =
+  | { readonly kind: "deploy"; readonly strategy: string; readonly limits: LimitsPayload }
+  | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: string }
+  | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
+  | { readonly kind: "kill"; readonly mandateId: ContractId };
+
+interface RawOwnerActionResponse {
+  status: "submitted" | "needs-signature";
+  tx?: unknown;
+  xdr?: string;
+  pendingActionId?: string;
+  mandateId?: string;
+}
+
+export async function submitOwnerAction(
+  action: OwnerActionPayload,
+  ownerAddress: string,
+): Promise<{ tx: TxRecord; mandateId?: ContractId }> {
+  const raw = await requestJson<RawOwnerActionResponse>("/api/owner/actions", {
+    method: "POST",
+    body: JSON.stringify(action),
+  });
+
+  if (raw.status === "submitted" && raw.tx) {
+    return {
+      tx: parseTxRecord(raw.tx),
+      ...(raw.mandateId ? { mandateId: parseContractId(raw.mandateId) } : {}),
+    };
+  }
+
+  if (raw.status === "needs-signature" && raw.xdr) {
+    const signedXdr = await signStellarXdr(raw.xdr, ownerAddress);
+    const submitted = await requestJson<{ status: "submitted"; tx: unknown; mandateId?: string }>(
+      "/api/owner/submit",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          xdr: signedXdr,
+          pendingActionId: raw.pendingActionId,
+        }),
+      },
+    );
+    return {
+      tx: parseTxRecord(submitted.tx),
+      ...(submitted.mandateId ? { mandateId: parseContractId(submitted.mandateId) } : {}),
+    };
+  }
+
+  throw new Error("Unexpected response from /api/owner/actions");
+}
+
+export async function startAgentApi(mandateId: ContractId): Promise<void> {
+  await requestJson("/api/agent/start", {
+    method: "POST",
+    body: JSON.stringify({ mandateId }),
+  });
+}
+
+export async function stopAgentApi(mandateId: ContractId): Promise<void> {
+  await requestJson("/api/agent/stop", {
+    method: "POST",
+    body: JSON.stringify({ mandateId }),
+  });
+}
+
+export async function setHeartbeatApi(sending: boolean, mandateId?: ContractId): Promise<void> {
+  await requestJson("/api/agent/heartbeat", {
+    method: "POST",
+    body: JSON.stringify({ sending, ...(mandateId ? { mandateId } : {}) }),
+  });
+}
+
+export async function setScenarioApi(name: string | null): Promise<void> {
+  await requestJson("/api/scenario", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function forceOpenApi(
+  mandateId: ContractId,
+): Promise<{ tx: TxRecord; contractErrorCode: number | null }> {
+  const raw = await requestJson<{ tx: unknown; contractErrorCode: number | null }>(
+    "/api/agent/force-open",
+    {
+      method: "POST",
+      body: JSON.stringify({ mandateId }),
+    },
+  );
+  return {
+    tx: parseTxRecord(raw.tx),
+    contractErrorCode: raw.contractErrorCode,
+  };
+}
+
+export async function unwindAsStrangerApi(mandateId: ContractId): Promise<UnwindResult> {
+  const raw = await requestJson<unknown>("/api/unwind/stranger", {
+    method: "POST",
+    body: JSON.stringify({ mandateId }),
+  });
+  return parseUnwindResult(raw);
+}

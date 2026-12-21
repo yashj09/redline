@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import {
+  formatPrice18,
+  formatSignedUsdc,
+  formatUsdc,
+  parseConsoleState,
+  parseDecisionView,
+  parsePrice18,
+  parseTokenAmount,
+  parseUnwindResult,
+  parseUsdcInputToTokenAmount,
+} from "./wire.js";
+
+const VALID_OWNER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+const VALID_MANDATE = "CCVHJS4CY7GR76WGSJRPBFWVKF4IQ33ANHR7CDBT5D4JBMANDZQA64GW";
+const VALID_HASH = "a".repeat(64);
+
+describe("web wire parse module", () => {
+  it("parses ConsoleState JSON with decimal-string BigInts back into branded types", () => {
+    const raw = {
+      network: "testnet",
+      runMode: "live",
+      owner: { address: VALID_OWNER, kind: "demo" },
+      strategies: [
+        {
+          mandateId: VALID_MANDATE,
+          strategy: "trend-follower",
+          runMode: "live",
+          mode: "Normal",
+          lifecycle: "Active",
+          unwindable: null,
+          equity: "201500000",
+          pnl: "1500000",
+          position: {
+            side: "long",
+            notional: "100000000",
+            margin: "30000000",
+            entryPrice: "123600000000000000",
+            unrealizedPnl: "1500000",
+            unlocksAt: 1797770050,
+          },
+          health: "ok",
+          heartbeat: {
+            lastLedger: 2000,
+            currentLedger: 2003,
+            lapsesAtLedger: 2013,
+            sending: true,
+          },
+          agentRunning: true,
+        },
+      ],
+      feed: {
+        source: "scenario",
+        scenario: "rally",
+        price: "123600000000000000",
+        observedAt: 1797770020,
+      },
+      txs: [
+        {
+          at: 1797770020,
+          mandateId: VALID_MANDATE,
+          label: "open long",
+          hash: VALID_HASH,
+          status: "SUCCESS",
+          explorerUrl: `https://stellar.expert/explorer/testnet/tx/${VALID_HASH}`,
+        },
+      ],
+    };
+
+    const parsed = parseConsoleState(raw);
+    expect(parsed.runMode).toBe("live");
+    expect(parsed.owner?.kind).toBe("demo");
+    expect(parsed.strategies).toHaveLength(1);
+
+    const row = parsed.strategies[0]!;
+    expect(row.equity).toBe(201_500_000n);
+    expect(row.pnl).toBe(1_500_000n);
+    expect(row.position?.notional).toBe(100_000_000n);
+    expect(row.position?.entryPrice).toBe(123_600_000_000_000_000n);
+    expect(parsed.feed?.price).toBe(123_600_000_000_000_000n);
+    expect(parsed.feed?.scenario).toBe("rally");
+    expect(parsed.txs[0]?.hash).toBe(VALID_HASH);
+  });
+
+  it("parses negative PnL and decisions with tx hashes and errors", () => {
+    const decision = parseDecisionView({
+      id: "d-1",
+      at: 1797770030,
+      mandate: VALID_MANDATE,
+      runMode: "live",
+      observation: {
+        mode: "ReduceOnly",
+        equity: "188000000",
+        tick: {
+          price: "102000000000000000",
+          source: "scenario",
+          scenario: "crash",
+        },
+      },
+      intent: { kind: "set-mode", to: "ReduceOnly" },
+      rationale: "drawdown exceeded cap",
+      verdict: { kind: "allowed" },
+      outcome: {
+        kind: "submitted",
+        txHash: VALID_HASH,
+        status: "FAILED",
+        error: "Contract error #4 ModeForbids",
+      },
+    });
+
+    expect(decision.equity).toBe(188_000_000n);
+    expect(decision.price).toBe(102_000_000_000_000_000n);
+    expect(decision.scenario).toBe("crash");
+    expect(decision.intentSummary).toBe("set_mode(ReduceOnly)");
+    expect(decision.txHash).toBe(VALID_HASH);
+    expect(decision.txStatus).toBe("FAILED");
+    expect(decision.outcomeError).toContain("ModeForbids");
+  });
+
+  it("parses unwind results and rejects malformed wire payloads", () => {
+    const unwound = parseUnwindResult({
+      tx: {
+        at: 1797770100,
+        mandateId: VALID_MANDATE,
+        label: "unwind (stranger)",
+        hash: VALID_HASH,
+        status: "SUCCESS",
+        explorerUrl: `https://stellar.expert/explorer/testnet/tx/${VALID_HASH}`,
+      },
+      reason: "HeartbeatLapsed",
+      stranger: VALID_OWNER,
+      ownerBalanceBefore: "300000000",
+      ownerBalanceAfter: "489000000",
+      returnedToOwner: "189000000",
+      bountyPaid: "1000000",
+    });
+
+    expect(unwound.ownerBalanceBefore).toBe(300_000_000n);
+    expect(unwound.ownerBalanceAfter).toBe(489_000_000n);
+    expect(unwound.returnedToOwner).toBe(189_000_000n);
+    expect(unwound.bountyPaid).toBe(1_000_000n);
+
+    expect(() => parsePrice18("0")).toThrow();
+    expect(() => parseTokenAmount("12.34")).toThrow();
+    expect(() =>
+      parseConsoleState({ network: "mainnet", runMode: "live", owner: null, strategies: [], feed: null, txs: [] }),
+    ).toThrow();
+  });
+
+  it("formats and parses USDC and Price18 values without float drift", () => {
+    expect(parseUsdcInputToTokenAmount("20")).toBe(200_000_000n);
+    expect(parseUsdcInputToTokenAmount("0.1")).toBe(1_000_000n);
+    expect(formatUsdc(parseTokenAmount(200_000_000n), 2)).toBe("20.00 USDC");
+    expect(formatSignedUsdc(parseTokenAmount(-12_500_000n), 2)).toBe("-1.25 USDC");
+    expect(formatSignedUsdc(parseTokenAmount(5_000_000n), 2)).toBe("+0.50 USDC");
+    expect(formatPrice18(parsePrice18("123450000000000000"), 4)).toBe("$0.1234");
+  });
+});

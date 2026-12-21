@@ -1,0 +1,359 @@
+import { useState } from "react";
+import { ShieldPlusIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
+} from "@/components/ui/input-group";
+import { Spinner } from "@/components/ui/spinner";
+import type { LimitsPayload } from "@/lib/api";
+import { parseUsdcInputToTokenAmount, shortAddress, type ConsoleMeta } from "@/lib/wire";
+
+interface MandateSetupCardProps {
+  readonly meta: ConsoleMeta | null;
+  readonly hasOwner: boolean;
+  readonly busy: boolean;
+  readonly onDeploy: (limits: LimitsPayload, depositStroops: string | null) => Promise<void>;
+}
+
+interface FormValues {
+  depositUsdc: string;
+  maxOrderUsdc: string;
+  maxPositionUsdc: string;
+  maxLeverageX: string;
+  expiryLedgers: string;
+  heartbeatLedgers: string;
+  unwindBountyUsdc: string;
+  maxDailyLossUsdc: string;
+  maxDrawdownPct: string;
+}
+
+const DEFAULT_FORM: FormValues = {
+  depositUsdc: "20",
+  maxOrderUsdc: "10",
+  maxPositionUsdc: "20",
+  maxLeverageX: "5",
+  expiryLedgers: "17280",
+  heartbeatLedgers: "12",
+  unwindBountyUsdc: "0.1",
+  maxDailyLossUsdc: "1",
+  maxDrawdownPct: "5",
+};
+
+type FormErrors = Partial<Record<keyof FormValues, string>>;
+
+function validateForm(values: FormValues): {
+  errors: FormErrors;
+  limits?: LimitsPayload;
+  depositStroops?: string | null;
+} {
+  const errors: FormErrors = {};
+
+  const parseUsdcField = (key: keyof FormValues, allowZero = false): bigint | null => {
+    try {
+      const amt = parseUsdcInputToTokenAmount(values[key]);
+      if (!allowZero && amt <= 0n) {
+        errors[key] = "Must be greater than 0";
+        return null;
+      }
+      return amt;
+    } catch {
+      errors[key] = "Enter a valid USDC amount";
+      return null;
+    }
+  };
+
+  const deposit = parseUsdcField("depositUsdc", true);
+  const maxOrder = parseUsdcField("maxOrderUsdc");
+  const maxPosition = parseUsdcField("maxPositionUsdc");
+  const bounty = parseUsdcField("unwindBountyUsdc", true);
+  const dailyLoss = parseUsdcField("maxDailyLossUsdc");
+
+  const levNum = Number(values.maxLeverageX);
+  if (!Number.isFinite(levNum) || levNum <= 0 || levNum > 50) {
+    errors.maxLeverageX = "Enter 1x to 50x";
+  }
+
+  const expiryNum = Number.parseInt(values.expiryLedgers, 10);
+  if (!Number.isSafeInteger(expiryNum) || expiryNum < 20) {
+    errors.expiryLedgers = "At least 20 ledgers";
+  }
+
+  const hbNum = Number.parseInt(values.heartbeatLedgers, 10);
+  if (!Number.isSafeInteger(hbNum) || hbNum < 3) {
+    errors.heartbeatLedgers = "At least 3 ledgers";
+  }
+
+  const ddNum = Number(values.maxDrawdownPct);
+  if (!Number.isFinite(ddNum) || ddNum <= 0 || ddNum > 100) {
+    errors.maxDrawdownPct = "Enter 0.1% to 100%";
+  }
+
+  if (maxOrder !== null && maxPosition !== null && maxOrder > maxPosition) {
+    errors.maxOrderUsdc = "Cannot exceed max position";
+  }
+
+  if (Object.keys(errors).length > 0 || maxOrder === null || maxPosition === null || bounty === null || dailyLoss === null) {
+    return { errors };
+  }
+
+  return {
+    errors,
+    limits: {
+      maxOrderNotional: maxOrder.toString(),
+      maxPositionNotional: maxPosition.toString(),
+      maxLeverageBps: Math.round(levNum * 10_000),
+      expiresInLedgers: expiryNum,
+      heartbeatLedgers: hbNum,
+      unwindBounty: bounty.toString(),
+      maxDailyLoss: dailyLoss.toString(),
+      maxDrawdownBps: Math.round(ddNum * 100),
+    },
+    depositStroops: deposit && deposit > 0n ? deposit.toString() : null,
+  };
+}
+
+export function MandateSetupCard({
+  meta,
+  hasOwner,
+  busy,
+  onDeploy,
+}: MandateSetupCardProps) {
+  const [values, setValues] = useState<FormValues>(DEFAULT_FORM);
+  const [errors, setErrors] = useState<FormErrors>({});
+
+  const update = (key: keyof FormValues, value: string) => {
+    setValues((prev) => ({ ...prev, [key]: value }));
+    if (errors[key]) {
+      setErrors((prev) => ({ ...prev, [key]: undefined }));
+    }
+  };
+
+  const handleSubmit = async (includeDeposit: boolean) => {
+    const result = validateForm(values);
+    setErrors(result.errors);
+    if (!result.limits) return;
+    await onDeploy(result.limits, includeDeposit ? (result.depositStroops ?? null) : null);
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Mandate Setup</CardTitle>
+        <CardDescription>
+          Deploy an on-chain Mandate with hard Soroban limits on {meta?.symbol ?? "XLM-USD"} (
+          {meta ? shortAddress(meta.market) : "loading market"}).
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Field data-invalid={Boolean(errors.depositUsdc)}>
+            <FieldLabel htmlFor="mandate-deposit">Initial Deposit</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-deposit"
+                aria-invalid={Boolean(errors.depositUsdc)}
+                value={values.depositUsdc}
+                onChange={(e) => update("depositUsdc", e.target.value)}
+                inputMode="decimal"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>USDC</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>Funded into Mandate after deploy.</FieldDescription>
+            {errors.depositUsdc && <FieldError>{errors.depositUsdc}</FieldError>}
+          </Field>
+
+          <Field data-invalid={Boolean(errors.maxOrderUsdc)}>
+            <FieldLabel htmlFor="mandate-max-order">Max Order Notional</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-max-order"
+                aria-invalid={Boolean(errors.maxOrderUsdc)}
+                value={values.maxOrderUsdc}
+                onChange={(e) => update("maxOrderUsdc", e.target.value)}
+                inputMode="decimal"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>USDC</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>Enforced on-chain per open order.</FieldDescription>
+            {errors.maxOrderUsdc && <FieldError>{errors.maxOrderUsdc}</FieldError>}
+          </Field>
+
+          <Field data-invalid={Boolean(errors.maxPositionUsdc)}>
+            <FieldLabel htmlFor="mandate-max-position">Max Position Notional</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-max-position"
+                aria-invalid={Boolean(errors.maxPositionUsdc)}
+                value={values.maxPositionUsdc}
+                onChange={(e) => update("maxPositionUsdc", e.target.value)}
+                inputMode="decimal"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>USDC</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>Post-fill exposure cap per side.</FieldDescription>
+            {errors.maxPositionUsdc && <FieldError>{errors.maxPositionUsdc}</FieldError>}
+          </Field>
+
+          <Field data-invalid={Boolean(errors.maxLeverageX)}>
+            <FieldLabel htmlFor="mandate-leverage">Max Leverage</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-leverage"
+                aria-invalid={Boolean(errors.maxLeverageX)}
+                value={values.maxLeverageX}
+                onChange={(e) => update("maxLeverageX", e.target.value)}
+                inputMode="decimal"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>x</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>5x = 50,000 bps on-chain.</FieldDescription>
+            {errors.maxLeverageX && <FieldError>{errors.maxLeverageX}</FieldError>}
+          </Field>
+
+          <Field data-invalid={Boolean(errors.heartbeatLedgers)}>
+            <FieldLabel htmlFor="mandate-heartbeat">Heartbeat Window</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-heartbeat"
+                aria-invalid={Boolean(errors.heartbeatLedgers)}
+                value={values.heartbeatLedgers}
+                onChange={(e) => update("heartbeatLedgers", e.target.value)}
+                inputMode="numeric"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>ledgers</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>12 ledgers is ~60 seconds.</FieldDescription>
+            {errors.heartbeatLedgers && <FieldError>{errors.heartbeatLedgers}</FieldError>}
+          </Field>
+
+          <Field data-invalid={Boolean(errors.expiryLedgers)}>
+            <FieldLabel htmlFor="mandate-expiry">Expiry Horizon</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-expiry"
+                aria-invalid={Boolean(errors.expiryLedgers)}
+                value={values.expiryLedgers}
+                onChange={(e) => update("expiryLedgers", e.target.value)}
+                inputMode="numeric"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>ledgers</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>17,280 ledgers is ~1 day.</FieldDescription>
+            {errors.expiryLedgers && <FieldError>{errors.expiryLedgers}</FieldError>}
+          </Field>
+
+          <Field data-invalid={Boolean(errors.unwindBountyUsdc)}>
+            <FieldLabel htmlFor="mandate-bounty">Unwind Bounty</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-bounty"
+                aria-invalid={Boolean(errors.unwindBountyUsdc)}
+                value={values.unwindBountyUsdc}
+                onChange={(e) => update("unwindBountyUsdc", e.target.value)}
+                inputMode="decimal"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>USDC</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>Paid to any stranger who unwinds.</FieldDescription>
+            {errors.unwindBountyUsdc && <FieldError>{errors.unwindBountyUsdc}</FieldError>}
+          </Field>
+
+          <Field data-invalid={Boolean(errors.maxDailyLossUsdc)}>
+            <FieldLabel htmlFor="mandate-daily-loss">Max Daily Loss</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-daily-loss"
+                aria-invalid={Boolean(errors.maxDailyLossUsdc)}
+                value={values.maxDailyLossUsdc}
+                onChange={(e) => update("maxDailyLossUsdc", e.target.value)}
+                inputMode="decimal"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>USDC</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>Off-chain risk trip to ReduceOnly.</FieldDescription>
+            {errors.maxDailyLossUsdc && <FieldError>{errors.maxDailyLossUsdc}</FieldError>}
+          </Field>
+
+          <Field data-invalid={Boolean(errors.maxDrawdownPct)}>
+            <FieldLabel htmlFor="mandate-drawdown">Max Drawdown</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="mandate-drawdown"
+                aria-invalid={Boolean(errors.maxDrawdownPct)}
+                value={values.maxDrawdownPct}
+                onChange={(e) => update("maxDrawdownPct", e.target.value)}
+                inputMode="decimal"
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupText>%</InputGroupText>
+              </InputGroupAddon>
+            </InputGroup>
+            <FieldDescription>Peak-to-trough trip from arm equity.</FieldDescription>
+            {errors.maxDrawdownPct && <FieldError>{errors.maxDrawdownPct}</FieldError>}
+          </Field>
+        </FieldGroup>
+      </CardContent>
+      <CardFooter className="flex flex-wrap items-center justify-between gap-3">
+        <span className="text-xs text-muted-foreground">
+          Mandates start in Stopped mode. Venue locked to Zenex {meta?.symbol ?? "XLM-USD"}.
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!hasOwner || busy}
+            onClick={() => void handleSubmit(false)}
+          >
+            Deploy Mandate Only
+          </Button>
+          <Button
+            type="button"
+            disabled={!hasOwner || busy}
+            onClick={() => void handleSubmit(true)}
+          >
+            {busy ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <ShieldPlusIcon data-icon="inline-start" />
+            )}
+            Deploy &amp; Deposit Mandate
+          </Button>
+        </div>
+      </CardFooter>
+    </Card>
+  );
+}
