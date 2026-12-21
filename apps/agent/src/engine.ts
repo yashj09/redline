@@ -1569,8 +1569,10 @@ export function defaultLimitsForm(): LimitsForm {
     expiresInLedgers: 17_280, // ~1 day
     heartbeatLedgers: 12, // ~1 min
     unwindBounty: parseTokenAmount(1_000_000n), // 0.1 USDC
-    maxDailyLoss: parseTokenAmount(10_000_000n), // 1 USDC
-    maxDrawdownBps: parseBps(500), // 5%
+    // 0.50 USDC / 2.5% trips during the 30s notional_lock under the -15%/60s linear crash
+    // before trend-follower exits on EMA reversal at unlock.
+    maxDailyLoss: parseTokenAmount(5_000_000n), // 0.5 USDC
+    maxDrawdownBps: parseBps(250), // 2.5%
   };
 }
 

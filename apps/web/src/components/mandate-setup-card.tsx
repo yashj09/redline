@@ -53,8 +53,8 @@ const DEFAULT_FORM: FormValues = {
   expiryLedgers: "17280",
   heartbeatLedgers: "12",
   unwindBountyUsdc: "0.1",
-  maxDailyLossUsdc: "1",
-  maxDrawdownPct: "5",
+  maxDailyLossUsdc: "0.5",
+  maxDrawdownPct: "2.5",
 };
 
 type FormErrors = Partial<Record<keyof FormValues, string>>;
