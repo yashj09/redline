@@ -1,0 +1,343 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  MODES,
+  parseAccountId,
+  parseBps,
+  parseContractId,
+  parseStrategyId,
+  parseTokenAmount,
+  stringifyWithBigInt,
+  type Mode,
+} from "@redline/core";
+import { AgentEngine, defaultLimitsForm } from "./engine.js";
+import type { LimitsForm, OwnerAction } from "./types.js";
+
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = stringifyWithBigInt(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+    "access-control-allow-headers": "content-type",
+  });
+  res.end(payload);
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > 1_048_576) {
+      throw new HttpError(413, "Request body too large");
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new HttpError(400, "JSON body must be an object");
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(400, "Invalid JSON body");
+  }
+}
+
+function parseModeField(raw: unknown): Mode {
+  if (typeof raw !== "string" || !(MODES as readonly string[]).includes(raw)) {
+    throw new HttpError(400, `Invalid mode: ${String(raw)}`);
+  }
+  return raw as Mode;
+}
+
+function parseLimitsFormBody(raw: unknown): LimitsForm {
+  const defaults = defaultLimitsForm();
+  if (!raw || typeof raw !== "object") return defaults;
+  const obj = raw as Record<string, unknown>;
+  return {
+    maxOrderNotional:
+      obj.maxOrderNotional !== undefined
+        ? parseTokenAmount(obj.maxOrderNotional as string | number | bigint)
+        : defaults.maxOrderNotional,
+    maxPositionNotional:
+      obj.maxPositionNotional !== undefined
+        ? parseTokenAmount(obj.maxPositionNotional as string | number | bigint)
+        : defaults.maxPositionNotional,
+    maxLeverageBps:
+      obj.maxLeverageBps !== undefined
+        ? parseBps(Number(obj.maxLeverageBps))
+        : defaults.maxLeverageBps,
+    ...(obj.expiresAtLedger !== undefined
+      ? { expiresAtLedger: Number(obj.expiresAtLedger) }
+      : {
+          expiresInLedgers:
+            obj.expiresInLedgers !== undefined
+              ? Number(obj.expiresInLedgers)
+              : defaults.expiresInLedgers,
+        }),
+    heartbeatLedgers:
+      obj.heartbeatLedgers !== undefined
+        ? Number(obj.heartbeatLedgers)
+        : defaults.heartbeatLedgers,
+    unwindBounty:
+      obj.unwindBounty !== undefined
+        ? parseTokenAmount(obj.unwindBounty as string | number | bigint)
+        : defaults.unwindBounty,
+    maxDailyLoss:
+      obj.maxDailyLoss !== undefined
+        ? parseTokenAmount(obj.maxDailyLoss as string | number | bigint)
+        : defaults.maxDailyLoss,
+    maxDrawdownBps:
+      obj.maxDrawdownBps !== undefined
+        ? parseBps(Number(obj.maxDrawdownBps))
+        : defaults.maxDrawdownBps,
+  };
+}
+
+function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
+  const kind = body.kind;
+  switch (kind) {
+    case "deploy":
+      return {
+        kind: "deploy",
+        strategy: parseStrategyId(
+          typeof body.strategy === "string" ? body.strategy : "trend-follower",
+        ),
+        limits: parseLimitsFormBody(body.limits),
+      };
+    case "deposit":
+      if (typeof body.mandateId !== "string" || body.amount === undefined) {
+        throw new HttpError(400, "deposit requires mandateId and amount");
+      }
+      return {
+        kind: "deposit",
+        mandateId: parseContractId(body.mandateId),
+        amount: parseTokenAmount(body.amount as string | number | bigint),
+      };
+    case "set-mode":
+      if (typeof body.mandateId !== "string" || body.to === undefined) {
+        throw new HttpError(400, "set-mode requires mandateId and to");
+      }
+      return {
+        kind: "set-mode",
+        mandateId: parseContractId(body.mandateId),
+        to: parseModeField(body.to),
+      };
+    case "kill":
+      if (typeof body.mandateId !== "string") {
+        throw new HttpError(400, "kill requires mandateId");
+      }
+      return {
+        kind: "kill",
+        mandateId: parseContractId(body.mandateId),
+      };
+    default:
+      throw new HttpError(400, `Unsupported OwnerAction kind: ${String(kind)}`);
+  }
+}
+
+export function createAgentHttpServer(engine: AgentEngine): Server {
+  return createServer(async (req, res) => {
+    const method = req.method ?? "GET";
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const path = url.pathname;
+
+    if (method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-headers": "content-type",
+      });
+      res.end();
+      return;
+    }
+
+    try {
+      if (method === "GET" && path === "/api/health") {
+        sendJson(res, 200, { ok: true, runMode: engine.runMode });
+        return;
+      }
+
+      if (method === "GET" && path === "/api/state") {
+        sendJson(res, 200, engine.getState());
+        return;
+      }
+
+      if (method === "GET" && path === "/api/meta") {
+        sendJson(res, 200, engine.getMeta());
+        return;
+      }
+
+      if (method === "GET" && path === "/api/decisions") {
+        const mandateParam = url.searchParams.get("mandate");
+        const limitParam = url.searchParams.get("limit");
+        const mandateId = mandateParam ? parseContractId(mandateParam) : undefined;
+        const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+        sendJson(res, 200, engine.getDecisions(mandateId, Number.isFinite(limit) ? limit : 100));
+        return;
+      }
+
+      if (method === "GET" && path === "/api/report/latest") {
+        const report = await engine.getLatestSignedReport();
+        if (!report) {
+          sendJson(res, 404, { error: "No signed report available in this run mode" });
+          return;
+        }
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (method === "GET" && path === "/api/events") {
+        res.writeHead(200, {
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-cache, no-transform",
+          connection: "keep-alive",
+          "access-control-allow-origin": "*",
+        });
+        const writeEvent = (event: string, data: unknown) => {
+          res.write(`event: ${event}\ndata: ${stringifyWithBigInt(data)}\n\n`);
+        };
+        writeEvent("state", engine.getState());
+        const unsub = engine.subscribe((ev) => {
+          writeEvent(ev.event, ev.data);
+        });
+        const keepalive = setInterval(() => {
+          res.write(": ping\n\n");
+        }, 15_000);
+        req.on("close", () => {
+          clearInterval(keepalive);
+          unsub();
+        });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/demo/owner") {
+        const result = await engine.createDemoOwner();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/owner/connect") {
+        const body = await readJsonBody(req);
+        if (typeof body.address !== "string") {
+          throw new HttpError(400, "address is required");
+        }
+        const owner = engine.connectWalletOwner(parseAccountId(body.address));
+        sendJson(res, 200, { owner });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/owner/actions") {
+        const body = await readJsonBody(req);
+        const action = parseOwnerActionBody(body);
+        const result = await engine.executeOwnerAction(action);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/owner/submit") {
+        const body = await readJsonBody(req);
+        if (typeof body.xdr !== "string" || body.xdr.length === 0) {
+          throw new HttpError(400, "xdr is required");
+        }
+        const pendingActionId =
+          typeof body.pendingActionId === "string" ? body.pendingActionId : undefined;
+        const result = await engine.submitWalletSignedXdr(body.xdr, pendingActionId);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/agent/start") {
+        const body = await readJsonBody(req);
+        if (typeof body.mandateId !== "string") {
+          throw new HttpError(400, "mandateId is required");
+        }
+        await engine.startAgent(parseContractId(body.mandateId));
+        sendJson(res, 200, { ok: true, state: engine.getState() });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/agent/stop") {
+        const body = await readJsonBody(req);
+        if (typeof body.mandateId !== "string") {
+          throw new HttpError(400, "mandateId is required");
+        }
+        await engine.stopAgent(parseContractId(body.mandateId));
+        sendJson(res, 200, { ok: true, state: engine.getState() });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/agent/heartbeat") {
+        const body = await readJsonBody(req);
+        if (typeof body.sending !== "boolean") {
+          throw new HttpError(400, "sending (boolean) is required");
+        }
+        const mandateId =
+          typeof body.mandateId === "string" ? parseContractId(body.mandateId) : undefined;
+        engine.setHeartbeatSending(body.sending, mandateId);
+        sendJson(res, 200, { ok: true, sending: body.sending, state: engine.getState() });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/scenario") {
+        const body = await readJsonBody(req);
+        const rawName = body.name;
+        if (rawName !== null && rawName !== undefined && typeof rawName !== "string") {
+          throw new HttpError(400, "name must be a string or null");
+        }
+        const name = rawName === undefined || rawName === "" ? null : rawName;
+        const feed = engine.setScenario(name);
+        sendJson(res, 200, { ok: true, scenario: name, feed });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/agent/force-open") {
+        const body = await readJsonBody(req);
+        if (typeof body.mandateId !== "string") {
+          throw new HttpError(400, "mandateId is required");
+        }
+        const result = await engine.forceOpen(parseContractId(body.mandateId));
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/unwind/stranger") {
+        const body = await readJsonBody(req);
+        if (typeof body.mandateId !== "string") {
+          throw new HttpError(400, "mandateId is required");
+        }
+        const result = await engine.unwindAsStranger(parseContractId(body.mandateId));
+        sendJson(res, 200, result);
+        return;
+      }
+
+      sendJson(res, 404, { error: `Not found: ${method} ${path}` });
+    } catch (err) {
+      const status =
+        err instanceof HttpError
+          ? err.status
+          : err instanceof TypeError || err instanceof RangeError
+            ? 400
+            : 500;
+      const message = err instanceof Error ? err.message : String(err);
+      if (status >= 500) {
+        console.error(`[agent] ${method} ${path} failed:`, err);
+      }
+      sendJson(res, status, { error: message });
+    }
+  });
+}

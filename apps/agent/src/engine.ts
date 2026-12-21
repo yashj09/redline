@@ -1,0 +1,1577 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import {
+  DEFAULT_LOSS_LIMITS,
+  JsonlDecisionSink,
+  JsonlHeartbeatSink,
+  LiveHeartbeatController,
+  MandateClient,
+  Runner,
+  STROOPS,
+  SimulatedVenueAdapter,
+  StellarClient,
+  SwitchablePriceSource,
+  TESTNET_USDC_ASSET,
+  adjustRiskStateForCashFlow,
+  buildDeployMandateOperation,
+  computeEquity,
+  computePriceBound,
+  createEphemeralSigner,
+  createTrendStrategy,
+  defaultDecisionsPath,
+  defaultHeartbeatsPath,
+  defaultPerpVenueFromDeployment,
+  defaultRiskStatePath,
+  deriveContractId,
+  fetchLiveXlmPrice,
+  fundDemoAccountWithBlend,
+  fundFriendbot,
+  heartbeatIntervalLedgers,
+  initRiskState,
+  keypairSigner,
+  loadDeploymentRecord,
+  loadReportSignerSeed,
+  loadRiskStateFile,
+  parseAccountId,
+  parseBps,
+  parseContractId,
+  parseLedgerSeq,
+  parseStrategyId,
+  parseTokenAmount,
+  parseTxHash,
+  parseUnixSeconds,
+  perpMetadataFromDeployment,
+  readLatestSignedReport,
+  readRecentDecisions,
+  readZenexPositions,
+  saveRiskStateFile,
+  stellarCliSigner,
+  txExplorerUrl,
+  unrealizedPnl,
+  type AccountId,
+  type ContractId,
+  type Decision,
+  type DeploymentRecord,
+  type HeartbeatController,
+  type HeartbeatRecord,
+  type Intent,
+  type Lifecycle,
+  type Limits,
+  type LossLimits,
+  type Mandate,
+  type Mode,
+  type PositionView,
+  type PriceTick,
+  type RunMode,
+  type SignedReportRecord,
+  type Signer,
+  type StrategyId,
+  type TokenAmount,
+  type TxHash,
+  type UnixSeconds,
+  type UnwindReason,
+  type Venue,
+} from "@redline/core";
+import { Keypair, Networks, type xdr } from "@stellar/stellar-sdk";
+import {
+  dispatchOwnerAction,
+  type OwnerActionBuilderMap,
+  type PendingOwnerSubmission,
+} from "./owner-signer.js";
+import {
+  appendMandateTx,
+  listStoredMandateConfigs,
+  loadKeypairFile,
+  readMandateTxs,
+  saveKeypairFile,
+  saveMandateConfig,
+} from "./store.js";
+import type {
+  ConsoleMeta,
+  ConsoleState,
+  FeedView,
+  LimitsForm,
+  MandateConfigRecord,
+  OwnerAction,
+  OwnerActionResult,
+  OwnerSignerKind,
+  PositionRow,
+  StrategyHealth,
+  StrategyRow,
+  TxRecord,
+} from "./types.js";
+
+export type AgentEvent =
+  | { readonly event: "state"; readonly data: ConsoleState }
+  | { readonly event: "tick"; readonly data: FeedView }
+  | { readonly event: "decision"; readonly data: Decision }
+  | { readonly event: "tx"; readonly data: TxRecord };
+
+export interface AgentEngineOptions {
+  readonly repoRoot: string;
+  readonly runMode: "paper" | "live";
+  readonly tickIntervalMs?: number;
+  readonly pollStateMs?: number;
+}
+
+interface ManagedMandate {
+  config: MandateConfigRecord;
+  mandate: Mandate;
+  idleBalance: TokenAmount;
+  positions: readonly PositionView[];
+  unwindable: UnwindReason | null;
+  client?: MandateClient;
+  simAdapter?: SimulatedVenueAdapter;
+  heartbeatSending: boolean;
+  runner: Runner<unknown> | null;
+  runnerAbort: AbortController | null;
+  runnerPromise: Promise<unknown> | null;
+  heartbeatController: HeartbeatController | null;
+}
+
+function nowUnix(): UnixSeconds {
+  return parseUnixSeconds(Math.floor(Date.now() / 1000));
+}
+
+function syntheticPaperHash(seed: string): TxHash {
+  return parseTxHash(createHash("sha256").update(`${seed}:${Date.now()}:${randomBytes(8).toString("hex")}`).digest("hex"));
+}
+
+function formatIntentLabel(intent: Intent): string {
+  switch (intent.kind) {
+    case "open":
+      return `open ${intent.side}`;
+    case "reduce":
+      return `reduce ${intent.side}`;
+    case "set-mode":
+      return `set_mode(${intent.to})`;
+    case "hold":
+      return "hold";
+  }
+}
+
+function computeStrategyHealth(
+  mode: Mode,
+  lifecycle: Lifecycle,
+  positions: readonly PositionView[],
+  equity: TokenAmount,
+  armedAtEquity: TokenAmount | null,
+  lossLimits: LossLimits,
+  tick: PriceTick | null,
+): StrategyHealth {
+  if (lifecycle !== "Active") return "critical";
+  if (positions.length === 0) return "flat";
+  if (mode !== "Normal") return "critical";
+
+  const baseline = armedAtEquity ?? equity;
+  const loss = baseline > equity ? baseline - equity : 0n;
+  const drawdownBps = baseline > 0n ? Number((loss * 10_000n) / baseline) : 0;
+
+  let worstMarginLossPct = 0;
+  if (tick) {
+    for (const p of positions) {
+      if (p.margin > 0n) {
+        const upnl = unrealizedPnl(p, tick);
+        if (upnl < 0n) {
+          const pct = Number((-upnl * 100n) / p.margin);
+          if (pct > worstMarginLossPct) worstMarginLossPct = pct;
+        }
+      }
+    }
+  }
+
+  if (
+    drawdownBps >= Math.floor(lossLimits.maxDrawdownBps * 0.8) ||
+    loss >= (lossLimits.maxDailyLoss * 8n) / 10n ||
+    worstMarginLossPct >= 50
+  ) {
+    return "critical";
+  }
+  if (
+    drawdownBps >= Math.floor(lossLimits.maxDrawdownBps * 0.4) ||
+    loss >= (lossLimits.maxDailyLoss * 4n) / 10n ||
+    worstMarginLossPct >= 20
+  ) {
+    return "warning";
+  }
+  return "ok";
+}
+
+export class AgentEngine {
+  readonly repoRoot: string;
+  readonly runMode: "paper" | "live";
+  readonly deployment: DeploymentRecord;
+  readonly venue: Extract<Venue, { kind: "perp" }>;
+  readonly priceSource: SwitchablePriceSource;
+
+  private readonly tickIntervalMs: number;
+  private readonly pollStateMs: number;
+  private readonly stellar: StellarClient | null;
+  private readonly reportSignerSeed: Uint8Array | null;
+  private readonly listeners = new Set<(ev: AgentEvent) => void>();
+
+  private agentSigner: Signer | null = null;
+  private agentAddress!: AccountId;
+  private owner: { address: AccountId; kind: OwnerSignerKind } | null = null;
+  private demoOwnerSigner: Signer | null = null;
+  private ownerUsdcBalance: TokenAmount | null = null;
+
+  private readonly mandates = new Map<ContractId, ManagedMandate>();
+  private readonly txs: TxRecord[] = [];
+  private readonly pendingWalletActions = new Map<string, PendingOwnerSubmission>();
+
+  private currentLedger = 1_000;
+  private latestTick: PriceTick | null = null;
+  private latestReport: SignedReportRecord | null = null;
+
+  private feedUnsub: (() => void) | null = null;
+  private stateTimer: ReturnType<typeof setInterval> | null = null;
+  private simLedgerTimer: ReturnType<typeof setInterval> | null = null;
+  private refreshing = false;
+
+  constructor(options: AgentEngineOptions) {
+    this.repoRoot = options.repoRoot;
+    this.runMode = options.runMode;
+    this.tickIntervalMs = options.tickIntervalMs ?? 5_000;
+    this.pollStateMs = options.pollStateMs ?? 4_000;
+
+    const deployPath = resolve(this.repoRoot, "deployments/testnet.json");
+    if (!existsSync(deployPath)) {
+      throw new Error(`Deployment record not found: ${deployPath}`);
+    }
+    this.deployment = loadDeploymentRecord(deployPath);
+    this.venue = defaultPerpVenueFromDeployment(this.deployment);
+
+    this.priceSource = new SwitchablePriceSource({
+      intervalMs: this.tickIntervalMs,
+      onError: (err) => {
+        console.error(`[agent] price feed error: ${err instanceof Error ? err.message : String(err)}`);
+      },
+    });
+
+    if (this.runMode === "live") {
+      const reportPath =
+        process.env.REDLINE_REPORT_SIGNER_FILE ??
+        resolve(this.repoRoot, ".local/report-signer.json");
+      if (!existsSync(reportPath)) {
+        throw new Error(
+          `Missing report signer file at ${reportPath}. Set REDLINE_REPORT_SIGNER_FILE or place .local/report-signer.json before starting in live mode.`,
+        );
+      }
+      this.reportSignerSeed = loadReportSignerSeed(reportPath);
+      this.stellar = new StellarClient();
+    } else {
+      this.reportSignerSeed = null;
+      this.stellar = null;
+    }
+  }
+
+  subscribe(fn: (ev: AgentEvent) => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private emit(ev: AgentEvent): void {
+    for (const fn of this.listeners) {
+      fn(ev);
+    }
+  }
+
+  private recordTx(tx: TxRecord): void {
+    this.txs.unshift(tx);
+    if (this.txs.length > 200) {
+      this.txs.length = 200;
+    }
+    appendMandateTx(this.repoRoot, tx);
+    this.emit({ event: "tx", data: tx });
+  }
+
+  private emitState(): void {
+    this.emit({ event: "state", data: this.getState() });
+  }
+
+  async init(): Promise<void> {
+    if (this.runMode === "live") {
+      await this.initLiveIdentity();
+      await this.restoreStoredMandates();
+    } else {
+      this.agentAddress = parseAccountId(Keypair.random().publicKey());
+      this.currentLedger = 1_000;
+    }
+
+    this.feedUnsub = this.priceSource.subscribe(this.venue.feedId, (tick) => {
+      this.latestTick = tick;
+      const feedView: FeedView = {
+        source: tick.source,
+        ...(tick.scenario ? { scenario: tick.scenario } : {}),
+        price: tick.price,
+        observedAt: tick.observedAt,
+      };
+      this.emit({ event: "tick", data: feedView });
+      this.emitState();
+    });
+
+    if (this.runMode === "live") {
+      await this.refreshLiveState();
+      this.stateTimer = setInterval(() => {
+        void this.refreshLiveState();
+      }, this.pollStateMs);
+    } else {
+      this.simLedgerTimer = setInterval(() => {
+        this.advancePaperLedger();
+      }, 5_000);
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    if (this.stateTimer) {
+      clearInterval(this.stateTimer);
+      this.stateTimer = null;
+    }
+    if (this.simLedgerTimer) {
+      clearInterval(this.simLedgerTimer);
+      this.simLedgerTimer = null;
+    }
+    this.feedUnsub?.();
+    this.feedUnsub = null;
+
+    const stops: Promise<void>[] = [];
+    for (const id of this.mandates.keys()) {
+      stops.push(this.stopAgent(id).catch(() => {}));
+    }
+    await Promise.all(stops);
+  }
+
+  private async initLiveIdentity(): Promise<void> {
+    const stellar = this.stellar!;
+    const agentIdentity = process.env.AGENT_IDENTITY?.trim();
+    if (agentIdentity) {
+      this.agentSigner = stellarCliSigner(agentIdentity);
+      this.agentAddress = this.agentSigner.address;
+    } else {
+      const keyPath = resolve(this.repoRoot, ".local/agent-key.json");
+      let kp = loadKeypairFile(keyPath);
+      if (!kp) {
+        kp = Keypair.random();
+        const addr = parseAccountId(kp.publicKey());
+        console.log(`[agent] Generating and funding local agent key ${addr} via Friendbot...`);
+        await fundFriendbot(addr);
+        saveKeypairFile(keyPath, kp);
+      } else {
+        const addr = parseAccountId(kp.publicKey());
+        try {
+          await stellar.server.getAccount(addr);
+        } catch {
+          console.log(`[agent] Funding local agent key ${addr} via Friendbot...`);
+          await fundFriendbot(addr);
+        }
+      }
+      this.agentSigner = keypairSigner(kp);
+      this.agentAddress = this.agentSigner.address;
+    }
+
+    // Restore previously generated demo owner if present on disk.
+    const demoOwnerPath = resolve(this.repoRoot, ".local/demo-owner.json");
+    const demoKp = loadKeypairFile(demoOwnerPath);
+    if (demoKp) {
+      const signer = keypairSigner(demoKp);
+      try {
+        await stellar.server.getAccount(signer.address);
+        this.demoOwnerSigner = signer;
+        this.owner = { address: signer.address, kind: "demo" };
+      } catch {
+        // Account no longer exists on testnet (e.g. after a reset); wait for user to create one.
+      }
+    }
+
+    const latest = await stellar.latestLedger();
+    this.currentLedger = latest.sequence;
+  }
+
+  private async restoreStoredMandates(): Promise<void> {
+    const stellar = this.stellar!;
+    const perpMetadata = perpMetadataFromDeployment(this.deployment);
+    const configs = listStoredMandateConfigs(this.repoRoot, this.runMode);
+    for (const config of configs) {
+      const client = new MandateClient(stellar, config.mandateId, {
+        perpMetadata,
+        strategy: config.strategy,
+        loss: config.lossLimits,
+      });
+      try {
+        const [mandate, unwindable] = await Promise.all([client.state(), client.unwindable()]);
+        const [idleBalance, positions] = await Promise.all([
+          client.idleBalance(mandate.token),
+          readZenexPositions(stellar, this.venue, config.mandateId),
+        ]);
+        this.mandates.set(config.mandateId, {
+          config,
+          mandate,
+          idleBalance,
+          positions,
+          unwindable,
+          client,
+          heartbeatSending: true,
+          runner: null,
+          runnerAbort: null,
+          runnerPromise: null,
+          heartbeatController: null,
+        });
+        const storedTxs = readMandateTxs(this.repoRoot, config.mandateId, 50);
+        for (const tx of storedTxs) {
+          this.txs.push(tx);
+        }
+        const savedReport = readLatestSignedReport(defaultDecisionsPath(this.repoRoot, config.mandateId));
+        if (savedReport && (!this.latestReport || savedReport.observedAt > this.latestReport.observedAt)) {
+          this.latestReport = savedReport;
+        }
+      } catch {
+        // Skip contracts that no longer exist on testnet.
+      }
+    }
+    this.txs.sort((a, b) => b.at - a.at);
+    if (this.txs.length > 200) this.txs.length = 200;
+  }
+
+  private advancePaperLedger(): void {
+    this.currentLedger += 1;
+    let changed = false;
+    for (const entry of this.mandates.values()) {
+      const adapter = entry.simAdapter;
+      if (!adapter) continue;
+      if (
+        entry.runner &&
+        entry.heartbeatSending &&
+        adapter.lifecycle === "Active" &&
+        this.currentLedger - entry.mandate.lastHeartbeatLedger >=
+          heartbeatIntervalLedgers(entry.mandate.limits.heartbeatLedgers)
+      ) {
+        entry.mandate = {
+          ...entry.mandate,
+          lastHeartbeatLedger: parseLedgerSeq(this.currentLedger),
+        };
+        changed = true;
+      }
+      const nextUnwindable = this.computePaperUnwindable(entry);
+      if (nextUnwindable !== entry.unwindable) {
+        entry.unwindable = nextUnwindable;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.emitState();
+    }
+  }
+
+  private computePaperUnwindable(entry: ManagedMandate): UnwindReason | null {
+    const lc = entry.simAdapter?.lifecycle ?? entry.mandate.lifecycle;
+    if (lc === "Unwound") return null;
+    if (lc === "Killed") return "Killed";
+    if (this.currentLedger >= entry.mandate.limits.expiresAtLedger) return "Expired";
+    if (this.currentLedger > entry.mandate.lastHeartbeatLedger + entry.mandate.limits.heartbeatLedgers) {
+      return "HeartbeatLapsed";
+    }
+    return null;
+  }
+
+  async refreshLiveState(): Promise<void> {
+    if (this.runMode !== "live" || !this.stellar || this.refreshing) return;
+    this.refreshing = true;
+    try {
+      const stellar = this.stellar;
+      const tokenId = parseContractId(this.deployment.token);
+      const latest = await stellar.latestLedger();
+      this.currentLedger = latest.sequence;
+
+      if (this.owner) {
+        try {
+          this.ownerUsdcBalance = await stellar.tokenBalance(tokenId, this.owner.address);
+        } catch {
+          // Owner may not have a USDC trustline yet when using an unfunded wallet.
+        }
+      }
+
+      for (const entry of this.mandates.values()) {
+        if (!entry.client) continue;
+        try {
+          const [mandate, unwindable] = await Promise.all([
+            entry.client.state(),
+            entry.client.unwindable(),
+          ]);
+          const [idleBalance, positions] = await Promise.all([
+            entry.client.idleBalance(mandate.token),
+            readZenexPositions(stellar, this.venue, entry.config.mandateId),
+          ]);
+          entry.mandate = mandate;
+          entry.unwindable = unwindable;
+          entry.idleBalance = idleBalance;
+          entry.positions = positions;
+        } catch (err) {
+          console.error(
+            `[agent] refresh mandate ${entry.config.mandateId} error: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      this.emitState();
+    } catch (err) {
+      console.error(`[agent] refresh state error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  getMeta(): ConsoleMeta {
+    return {
+      network: "testnet",
+      runMode: this.runMode,
+      market: this.venue.market,
+      symbol: this.venue.symbol,
+      feedId: this.venue.feedId,
+      token: parseContractId(this.deployment.token),
+      router: parseContractId(this.deployment.contracts.router),
+      agentAddress: this.agentAddress,
+      ownerUsdcBalance: this.ownerUsdcBalance,
+      currentLedger: this.currentLedger,
+    };
+  }
+
+  getState(): ConsoleState {
+    const strategies: StrategyRow[] = [];
+    for (const entry of this.mandates.values()) {
+      const adapter = entry.simAdapter;
+      const mode = adapter ? adapter.mode : entry.mandate.mode;
+      const lifecycle = adapter ? adapter.lifecycle : entry.mandate.lifecycle;
+      const idle = adapter ? adapter.idleBalance : entry.idleBalance;
+      const unwindable = adapter ? this.computePaperUnwindable(entry) : entry.unwindable;
+
+      const equity = this.latestTick
+        ? computeEquity(idle, entry.positions, this.latestTick)
+        : parseTokenAmount(
+            idle + entry.positions.reduce((acc, p) => acc + p.margin, 0n),
+          );
+      const pnl =
+        entry.config.armedAtEquity !== null
+          ? parseTokenAmount(equity - entry.config.armedAtEquity)
+          : parseTokenAmount(0n);
+
+      const firstPos = entry.positions[0] ?? null;
+      const position: PositionRow | null = firstPos
+        ? {
+            side: firstPos.side,
+            notional: firstPos.notional,
+            margin: firstPos.margin,
+            entryPrice: firstPos.entryPrice,
+            unrealizedPnl: parseTokenAmount(
+              this.latestTick ? unrealizedPnl(firstPos, this.latestTick) : 0n,
+            ),
+            unlocksAt: firstPos.unlocksAt,
+          }
+        : null;
+
+      const health = computeStrategyHealth(
+        mode,
+        lifecycle,
+        entry.positions,
+        equity,
+        entry.config.armedAtEquity,
+        entry.config.lossLimits,
+        this.latestTick,
+      );
+
+      strategies.push({
+        mandateId: entry.config.mandateId,
+        strategy: entry.config.strategy,
+        runMode: entry.config.runMode,
+        mode,
+        lifecycle,
+        unwindable,
+        equity,
+        pnl,
+        position,
+        health,
+        heartbeat: {
+          lastLedger: entry.mandate.lastHeartbeatLedger,
+          currentLedger: this.currentLedger,
+          lapsesAtLedger:
+            entry.mandate.lastHeartbeatLedger + entry.mandate.limits.heartbeatLedgers + 1,
+          sending: entry.heartbeatSending,
+        },
+        agentRunning: entry.runner !== null,
+      });
+    }
+
+    const feed: FeedView | null = this.latestTick
+      ? {
+          source: this.latestTick.source,
+          ...(this.latestTick.scenario ? { scenario: this.latestTick.scenario } : {}),
+          price: this.latestTick.price,
+          observedAt: this.latestTick.observedAt,
+        }
+      : null;
+
+    return {
+      network: "testnet",
+      runMode: this.runMode,
+      owner: this.owner,
+      strategies,
+      feed,
+      txs: this.txs,
+    };
+  }
+
+  getDecisions(mandateId?: ContractId, limit = 100): unknown[] {
+    const capped = Math.max(1, Math.min(500, limit));
+    if (mandateId) {
+      const path = defaultDecisionsPath(this.repoRoot, mandateId);
+      return readRecentDecisions(path, capped).reverse();
+    }
+    const all: Array<{ at: number; [k: string]: unknown }> = [];
+    for (const id of this.mandates.keys()) {
+      const path = defaultDecisionsPath(this.repoRoot, id);
+      const rows = readRecentDecisions(path, capped) as unknown as Array<{
+        at: number;
+        [k: string]: unknown;
+      }>;
+      all.push(...rows);
+    }
+    all.sort((a, b) => b.at - a.at);
+    return all.slice(0, capped);
+  }
+
+  connectWalletOwner(address: AccountId): { address: AccountId; kind: OwnerSignerKind } {
+    this.owner = { address, kind: "wallet" };
+    if (this.runMode === "paper") {
+      this.ownerUsdcBalance = parseTokenAmount(500_000_000n); // 50 USDC paper balance
+    } else {
+      void this.refreshLiveState();
+    }
+    this.emitState();
+    return this.owner;
+  }
+
+  async createDemoOwner(): Promise<{
+    owner: { address: AccountId; kind: OwnerSignerKind };
+    usdcBalance: TokenAmount;
+    txs: TxRecord[];
+  }> {
+    const kp = Keypair.random();
+    const signer = keypairSigner(kp);
+
+    if (this.runMode === "paper") {
+      this.demoOwnerSigner = signer;
+      this.owner = { address: signer.address, kind: "demo" };
+      this.ownerUsdcBalance = parseTokenAmount(500_000_000n); // 50 USDC simulated
+      this.emitState();
+      return {
+        owner: this.owner,
+        usdcBalance: this.ownerUsdcBalance,
+        txs: [],
+      };
+    }
+
+    const stellar = this.stellar!;
+    const usdcSac = parseContractId(this.deployment.token);
+    const funded = await fundDemoAccountWithBlend(stellar, signer, usdcSac, {
+      targetUsdc: parseTokenAmount(50n * STROOPS),
+      collateralXlm: parseTokenAmount(5_000n * STROOPS),
+    });
+
+    const demoPath = resolve(this.repoRoot, ".local/demo-owner.json");
+    saveKeypairFile(demoPath, kp);
+
+    this.demoOwnerSigner = signer;
+    this.owner = { address: signer.address, kind: "demo" };
+    this.ownerUsdcBalance = await stellar.tokenBalance(usdcSac, signer.address);
+
+    const trustTx: TxRecord = {
+      at: nowUnix(),
+      label: "demo owner USDC trustline",
+      hash: funded.trustlineTx.txHash,
+      status: funded.trustlineTx.status,
+      ...(funded.trustlineTx.error ? { error: funded.trustlineTx.error } : {}),
+      explorerUrl: txExplorerUrl(funded.trustlineTx.txHash),
+    };
+    const borrowTx: TxRecord = {
+      at: nowUnix(),
+      label: `demo owner Blend borrow (${(Number(funded.borrowedUsdc) / 1e7).toFixed(0)} USDC)`,
+      hash: funded.borrowTx.txHash,
+      status: funded.borrowTx.status,
+      ...(funded.borrowTx.error ? { error: funded.borrowTx.error } : {}),
+      explorerUrl: txExplorerUrl(funded.borrowTx.txHash),
+    };
+    this.recordTx(trustTx);
+    this.recordTx(borrowTx);
+    this.emitState();
+
+    return {
+      owner: this.owner,
+      usdcBalance: this.ownerUsdcBalance,
+      txs: [trustTx, borrowTx],
+    };
+  }
+
+  private buildLimitsFromForm(form: LimitsForm, currentLedger: number): Limits {
+    const expiresAt =
+      form.expiresAtLedger !== undefined
+        ? form.expiresAtLedger
+        : currentLedger + (form.expiresInLedgers ?? 17_280);
+    return {
+      venues: [this.venue],
+      maxOrderNotional: form.maxOrderNotional,
+      maxPositionNotional: form.maxPositionNotional,
+      maxLeverageBps: form.maxLeverageBps,
+      expiresAtLedger: parseLedgerSeq(expiresAt),
+      heartbeatLedgers: form.heartbeatLedgers,
+      unwindBounty: form.unwindBounty,
+      loss: {
+        maxDailyLoss: form.maxDailyLoss,
+        maxDrawdownBps: form.maxDrawdownBps,
+      },
+    };
+  }
+
+  private async registerLiveMandate(
+    mandateId: ContractId,
+    strategy: StrategyId,
+    lossLimits: LossLimits,
+  ): Promise<void> {
+    const stellar = this.stellar!;
+    const config: MandateConfigRecord = {
+      mandateId,
+      strategy,
+      runMode: "live",
+      lossLimits,
+      createdAt: nowUnix(),
+      armedAtEquity: null,
+    };
+    saveMandateConfig(this.repoRoot, config);
+
+    const client = new MandateClient(stellar, mandateId, {
+      perpMetadata: perpMetadataFromDeployment(this.deployment),
+      strategy,
+      loss: lossLimits,
+    });
+    const [mandate, unwindable] = await Promise.all([client.state(), client.unwindable()]);
+    const [idleBalance, positions] = await Promise.all([
+      client.idleBalance(mandate.token),
+      readZenexPositions(stellar, this.venue, mandateId),
+    ]);
+
+    this.mandates.set(mandateId, {
+      config,
+      mandate,
+      idleBalance,
+      positions,
+      unwindable,
+      client,
+      heartbeatSending: true,
+      runner: null,
+      runnerAbort: null,
+      runnerPromise: null,
+      heartbeatController: null,
+    });
+    await this.refreshLiveState();
+  }
+
+  private async onDepositConfirmed(mandateId: ContractId, amount: TokenAmount): Promise<void> {
+    const entry = this.mandates.get(mandateId);
+    if (!entry) return;
+
+    if (entry.config.armedAtEquity !== null) {
+      entry.config = {
+        ...entry.config,
+        armedAtEquity: parseTokenAmount(entry.config.armedAtEquity + amount),
+      };
+      saveMandateConfig(this.repoRoot, entry.config);
+    }
+
+    if (entry.runner) {
+      entry.runner.recordCashFlow(amount);
+    } else {
+      const riskPath = defaultRiskStatePath(defaultDecisionsPath(this.repoRoot, mandateId));
+      const existing = loadRiskStateFile(riskPath);
+      if (existing) {
+        saveRiskStateFile(riskPath, adjustRiskStateForCashFlow(existing, amount));
+      }
+    }
+
+    if (this.runMode === "live") {
+      await this.refreshLiveState();
+    } else {
+      this.emitState();
+    }
+  }
+
+  private async onSetModeConfirmed(mandateId: ContractId, to: Mode): Promise<void> {
+    const entry = this.mandates.get(mandateId);
+    if (!entry) return;
+
+    if (this.runMode === "live") {
+      await this.refreshLiveState();
+    }
+
+    if (to === "Normal") {
+      const idle = entry.simAdapter ? entry.simAdapter.idleBalance : entry.idleBalance;
+      const equity = this.latestTick
+        ? computeEquity(idle, entry.positions, this.latestTick)
+        : parseTokenAmount(idle + entry.positions.reduce((a, p) => a + p.margin, 0n));
+      entry.config = {
+        ...entry.config,
+        armedAtEquity: equity,
+      };
+      saveMandateConfig(this.repoRoot, entry.config);
+
+      const now = nowUnix();
+      if (entry.runner) {
+        entry.runner.resetRiskState(equity, now);
+      } else {
+        const riskPath = defaultRiskStatePath(defaultDecisionsPath(this.repoRoot, mandateId));
+        saveRiskStateFile(riskPath, initRiskState(equity, now));
+      }
+    }
+
+    this.emitState();
+  }
+
+  async executeOwnerAction(action: OwnerAction): Promise<OwnerActionResult> {
+    if (!this.owner) {
+      throw new Error("No owner connected. Click 'Use demo owner' or connect a Stellar wallet first.");
+    }
+
+    if (this.runMode === "paper") {
+      return this.executePaperOwnerAction(action);
+    }
+
+    const stellar = this.stellar!;
+    const owner = this.owner;
+    const wasmHash = this.deployment.mandate?.wasmHash;
+    if (!wasmHash) {
+      throw new Error("deployments/testnet.json is missing mandate.wasmHash");
+    }
+
+    const builders: OwnerActionBuilderMap<{ ownerAddress: AccountId }> = {
+      deploy: async (a, ctx) => {
+        const { sequence } = await stellar.latestLedger();
+        this.currentLedger = sequence;
+        const limits = this.buildLimitsFromForm(a.limits, sequence);
+        const { op, mandateId } = buildDeployMandateOperation({
+          owner: ctx.ownerAddress,
+          agent: this.agentAddress,
+          token: parseContractId(this.deployment.token),
+          router: parseContractId(this.deployment.contracts.router),
+          limits,
+          wasmHash,
+        });
+        return {
+          op,
+          label: "deploy Mandate",
+          mandateId,
+          onConfirmed: async () => {
+            await this.registerLiveMandate(mandateId, a.strategy, limits.loss);
+          },
+        };
+      },
+      deposit: (a) => {
+        const entry = this.requireMandate(a.mandateId);
+        return {
+          op: entry.client!.buildDepositOp(a.amount),
+          label: `deposit ${(Number(a.amount) / 1e7).toFixed(2)} USDC`,
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            await this.onDepositConfirmed(a.mandateId, a.amount);
+          },
+        };
+      },
+      "set-mode": (a, ctx) => {
+        const entry = this.requireMandate(a.mandateId);
+        return {
+          op: entry.client!.buildSetModeOp(ctx.ownerAddress, a.to),
+          label: `owner set_mode(${a.to})`,
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            await this.onSetModeConfirmed(a.mandateId, a.to);
+          },
+        };
+      },
+      kill: (a) => {
+        const entry = this.requireMandate(a.mandateId);
+        return {
+          op: entry.client!.buildKillOp(),
+          label: "owner kill()",
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            await this.refreshLiveState();
+          },
+        };
+      },
+    };
+
+    return dispatchOwnerAction(
+      owner.kind,
+      action,
+      builders,
+      { ownerAddress: owner.address },
+      {
+        ownerAddress: owner.address,
+        demoSigner: this.demoOwnerSigner ?? undefined,
+        submitWithSigner: async (signer, op, label, mandateId) => {
+          const res = await stellar.submitOperation(signer, op);
+          const tx: TxRecord = {
+            at: nowUnix(),
+            ...(mandateId ? { mandateId } : {}),
+            label,
+            hash: res.txHash,
+            status: res.status,
+            ...(res.error ? { error: res.error } : {}),
+            explorerUrl: txExplorerUrl(res.txHash),
+          };
+          this.recordTx(tx);
+          return tx;
+        },
+        prepareUnsignedXdr: (source, op) => stellar.prepareOperationXdr(source, op),
+        registerPending: (pending) => {
+          const id = randomUUID();
+          this.pendingWalletActions.set(id, pending);
+          return id;
+        },
+      },
+    );
+  }
+
+  async submitWalletSignedXdr(
+    signedXdr: string,
+    pendingActionId?: string,
+  ): Promise<{ status: "submitted"; tx: TxRecord; mandateId?: ContractId }> {
+    if (this.runMode !== "live" || !this.stellar) {
+      throw new Error("Wallet XDR submission is only available in live mode");
+    }
+    const pending = pendingActionId ? this.pendingWalletActions.get(pendingActionId) : undefined;
+    if (pendingActionId) {
+      this.pendingWalletActions.delete(pendingActionId);
+    }
+
+    const res = await this.stellar.submitSignedXdr(signedXdr);
+    const tx: TxRecord = {
+      at: nowUnix(),
+      ...(pending?.mandateId ? { mandateId: pending.mandateId } : {}),
+      label: pending?.label ?? "owner wallet tx",
+      hash: res.txHash,
+      status: res.status,
+      ...(res.error ? { error: res.error } : {}),
+      explorerUrl: txExplorerUrl(res.txHash),
+    };
+    this.recordTx(tx);
+
+    if (tx.status === "SUCCESS") {
+      await pending?.onConfirmed?.(tx);
+    }
+    await this.refreshLiveState();
+    return {
+      status: "submitted",
+      tx,
+      ...(pending?.mandateId ? { mandateId: pending.mandateId } : {}),
+    };
+  }
+
+  private async executePaperOwnerAction(action: OwnerAction): Promise<OwnerActionResult> {
+    const owner = this.owner!;
+    switch (action.kind) {
+      case "deploy": {
+        const salt = new Uint8Array(randomBytes(32));
+        const mandateId = deriveContractId(owner.address, salt, Networks.TESTNET);
+        const limits = this.buildLimitsFromForm(action.limits, this.currentLedger);
+        const config: MandateConfigRecord = {
+          mandateId,
+          strategy: action.strategy,
+          runMode: "paper",
+          lossLimits: limits.loss,
+          createdAt: nowUnix(),
+          armedAtEquity: null,
+        };
+        saveMandateConfig(this.repoRoot, config);
+
+        const simAdapter = new SimulatedVenueAdapter({
+          venue: this.venue,
+          initialBalance: parseTokenAmount(0n),
+          initialMode: "Stopped",
+          initialLifecycle: "Active",
+        });
+        const mandate: Mandate = {
+          id: mandateId,
+          owner: owner.address,
+          agent: this.agentAddress,
+          token: parseContractId(this.deployment.token),
+          router: parseContractId(this.deployment.contracts.router),
+          strategy: action.strategy,
+          limits,
+          mode: "Stopped",
+          lifecycle: "Active",
+          lastHeartbeatLedger: parseLedgerSeq(this.currentLedger),
+        };
+        this.mandates.set(mandateId, {
+          config,
+          mandate,
+          idleBalance: parseTokenAmount(0n),
+          positions: [],
+          unwindable: null,
+          simAdapter,
+          heartbeatSending: true,
+          runner: null,
+          runnerAbort: null,
+          runnerPromise: null,
+          heartbeatController: null,
+        });
+        const hash = syntheticPaperHash(`paper-deploy-${mandateId}`);
+        const tx: TxRecord = {
+          at: nowUnix(),
+          mandateId,
+          label: "[paper] deploy Mandate",
+          hash,
+          status: "SUCCESS",
+          explorerUrl: txExplorerUrl(hash),
+        };
+        this.recordTx(tx);
+        this.emitState();
+        return { status: "submitted", tx, mandateId };
+      }
+      case "deposit": {
+        const entry = this.requireMandate(action.mandateId);
+        const adapter = entry.simAdapter!;
+        if (this.ownerUsdcBalance !== null && action.amount > this.ownerUsdcBalance) {
+          throw new Error("Insufficient paper owner USDC balance");
+        }
+        adapter.deposit(action.amount);
+        entry.idleBalance = adapter.idleBalance;
+        if (this.ownerUsdcBalance !== null) {
+          this.ownerUsdcBalance = parseTokenAmount(this.ownerUsdcBalance - action.amount);
+        }
+        const hash = syntheticPaperHash(`paper-deposit-${action.mandateId}`);
+        const tx: TxRecord = {
+          at: nowUnix(),
+          mandateId: action.mandateId,
+          label: `[paper] deposit ${(Number(action.amount) / 1e7).toFixed(2)} USDC`,
+          hash,
+          status: "SUCCESS",
+          explorerUrl: txExplorerUrl(hash),
+        };
+        this.recordTx(tx);
+        await this.onDepositConfirmed(action.mandateId, action.amount);
+        return { status: "submitted", tx, mandateId: action.mandateId };
+      }
+      case "set-mode": {
+        const entry = this.requireMandate(action.mandateId);
+        const adapter = entry.simAdapter!;
+        adapter.setOwnerMode(action.to);
+        entry.mandate = { ...entry.mandate, mode: adapter.mode };
+        const hash = syntheticPaperHash(`paper-set-mode-${action.mandateId}-${action.to}`);
+        const tx: TxRecord = {
+          at: nowUnix(),
+          mandateId: action.mandateId,
+          label: `[paper] owner set_mode(${action.to})`,
+          hash,
+          status: "SUCCESS",
+          explorerUrl: txExplorerUrl(hash),
+        };
+        this.recordTx(tx);
+        await this.onSetModeConfirmed(action.mandateId, action.to);
+        return { status: "submitted", tx, mandateId: action.mandateId };
+      }
+      case "kill": {
+        const entry = this.requireMandate(action.mandateId);
+        const adapter = entry.simAdapter!;
+        adapter.kill();
+        entry.mandate = { ...entry.mandate, lifecycle: adapter.lifecycle, mode: adapter.mode };
+        entry.unwindable = this.computePaperUnwindable(entry);
+        const hash = syntheticPaperHash(`paper-kill-${action.mandateId}`);
+        const tx: TxRecord = {
+          at: nowUnix(),
+          mandateId: action.mandateId,
+          label: "[paper] owner kill()",
+          hash,
+          status: "SUCCESS",
+          explorerUrl: txExplorerUrl(hash),
+        };
+        this.recordTx(tx);
+        this.emitState();
+        return { status: "submitted", tx, mandateId: action.mandateId };
+      }
+    }
+  }
+
+  private requireMandate(mandateId: ContractId): ManagedMandate {
+    const entry = this.mandates.get(mandateId);
+    if (!entry) {
+      throw new Error(`Unknown Mandate: ${mandateId}`);
+    }
+    return entry;
+  }
+
+  async startAgent(mandateId: ContractId): Promise<void> {
+    const entry = this.requireMandate(mandateId);
+    if (entry.runner) return;
+
+    const decisionsPath = defaultDecisionsPath(this.repoRoot, mandateId);
+    const heartbeatsPath = defaultHeartbeatsPath(decisionsPath);
+    const riskStatePath = defaultRiskStatePath(decisionsPath);
+    const decisionSink = new JsonlDecisionSink(decisionsPath);
+
+    let heartbeatController: HeartbeatController | undefined;
+    let heartbeatSink: JsonlHeartbeatSink | undefined;
+
+    if (this.runMode === "live") {
+      if (!this.stellar || !this.agentSigner || !this.reportSignerSeed || !entry.client) {
+        throw new Error("Live agent runner is missing Stellar client, agent signer, or report signer");
+      }
+      heartbeatSink = new JsonlHeartbeatSink(heartbeatsPath);
+      heartbeatController = new LiveHeartbeatController({
+        stellar: this.stellar,
+        mandateClient: entry.client,
+        agentSigner: this.agentSigner,
+        heartbeatLedgers: entry.mandate.limits.heartbeatLedgers,
+        initialLastHeartbeatLedger: entry.mandate.lastHeartbeatLedger,
+        sink: heartbeatSink,
+        onHeartbeat: (hb) => this.handleHeartbeatRecord(hb),
+      });
+      heartbeatController.setSending(entry.heartbeatSending);
+    }
+
+    const abortController = new AbortController();
+    const runner = new Runner({
+      runMode: this.runMode,
+      mandate: entry.mandate,
+      venue: this.venue,
+      strategy: createTrendStrategy({ market: this.venue.market }),
+      priceSource: this.priceSource,
+      venueAdapter: entry.simAdapter,
+      heartbeatController,
+      decisionSink,
+      heartbeatSink,
+      riskStatePath,
+      continueOnTransientError: true,
+      stellar: this.stellar ?? undefined,
+      mandateClient: entry.client,
+      agentSigner: this.agentSigner ?? undefined,
+      reportSignerSeed: this.reportSignerSeed ?? undefined,
+      signal: abortController.signal,
+      onDecision: (d) => this.handleDecision(entry, d),
+      onHeartbeat: (hb) => this.handleHeartbeatRecord(hb),
+      onSignedReport: (rec) => {
+        this.latestReport = rec;
+      },
+      onError: (err) => {
+        console.error(
+          `[agent] runner(${mandateId}) transient error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      },
+    });
+
+    entry.runner = runner;
+    entry.runnerAbort = abortController;
+    entry.heartbeatController = runner.getHeartbeatController();
+    entry.heartbeatController.setSending(entry.heartbeatSending);
+
+    entry.runnerPromise = runner
+      .run()
+      .catch((err) => {
+        console.error(
+          `[agent] runner(${mandateId}) exited with error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      })
+      .finally(() => {
+        entry.runner = null;
+        entry.runnerAbort = null;
+        entry.runnerPromise = null;
+        entry.heartbeatController = null;
+        this.emitState();
+      });
+
+    this.emitState();
+  }
+
+  async stopAgent(mandateId: ContractId): Promise<void> {
+    const entry = this.requireMandate(mandateId);
+    if (!entry.runnerAbort) return;
+    entry.runnerAbort.abort();
+    await entry.runnerPromise;
+    this.emitState();
+  }
+
+  setHeartbeatSending(sending: boolean, mandateId?: ContractId): void {
+    const targets = mandateId
+      ? [this.requireMandate(mandateId)]
+      : [...this.mandates.values()];
+    for (const entry of targets) {
+      entry.heartbeatSending = sending;
+      entry.heartbeatController?.setSending(sending);
+    }
+    this.emitState();
+  }
+
+  setScenario(name: string | null): FeedView | null {
+    this.priceSource.setScenario(name);
+    this.emitState();
+    return this.getState().feed;
+  }
+
+  private handleDecision(entry: ManagedMandate, decision: Decision): void {
+    if (entry.simAdapter) {
+      entry.idleBalance = entry.simAdapter.idleBalance;
+      entry.mandate = {
+        ...entry.mandate,
+        mode: entry.simAdapter.mode,
+        lifecycle: entry.simAdapter.lifecycle,
+      };
+      void entry.simAdapter.positions(entry.config.mandateId).then((pos) => {
+        entry.positions = pos;
+        this.emitState();
+      });
+    } else if (decision.outcome.kind === "submitted") {
+      this.recordTx({
+        at: decision.at,
+        mandateId: decision.mandate,
+        label: formatIntentLabel(decision.intent),
+        hash: decision.outcome.txHash,
+        status: decision.outcome.status,
+        ...(decision.outcome.error ? { error: decision.outcome.error } : {}),
+        explorerUrl: txExplorerUrl(decision.outcome.txHash),
+      });
+      void this.refreshLiveState();
+    }
+    this.emit({ event: "decision", data: decision });
+    this.emitState();
+  }
+
+  private handleHeartbeatRecord(hb: HeartbeatRecord): void {
+    if (hb.txHash) {
+      this.recordTx({
+        at: hb.at,
+        mandateId: hb.mandate,
+        label: "heartbeat",
+        hash: hb.txHash,
+        status: hb.status === "SUCCESS" ? "SUCCESS" : "FAILED",
+        ...(hb.error ? { error: hb.error } : {}),
+        explorerUrl: txExplorerUrl(hb.txHash),
+      });
+    }
+    const entry = this.mandates.get(hb.mandate);
+    if (entry && hb.status === "SUCCESS" && hb.ledger !== undefined) {
+      entry.mandate = {
+        ...entry.mandate,
+        lastHeartbeatLedger: hb.ledger,
+      };
+    }
+    this.emitState();
+  }
+
+  async forceOpen(mandateId: ContractId): Promise<{ tx: TxRecord; contractErrorCode: number | null }> {
+    const entry = this.requireMandate(mandateId);
+    const tick = this.latestTick ?? (await fetchLiveXlmPrice(this.venue.feedId));
+    const defaultNotional = parseTokenAmount(100_000_000n); // 10 USDC
+    const maxOrder = entry.mandate.limits.maxOrderNotional;
+    const notional = defaultNotional <= maxOrder ? defaultNotional : maxOrder;
+    const margin = parseTokenAmount(30_000_000n); // 3 USDC
+
+    if (this.runMode === "paper") {
+      const adapter = entry.simAdapter!;
+      let status: "SUCCESS" | "FAILED" = "SUCCESS";
+      let error: string | undefined;
+      let contractErrorCode: number | null = null;
+      if (adapter.lifecycle !== "Active") {
+        status = "FAILED";
+        contractErrorCode = 3;
+        error = "Contract error #3 NotActive";
+      } else if (adapter.mode !== "Normal") {
+        status = "FAILED";
+        contractErrorCode = 4;
+        error = "Contract error #4 ModeForbids";
+      } else {
+        await adapter.execute(
+          entry.mandate,
+          { kind: "open", market: this.venue.market, side: "long", notional, margin },
+          tick,
+        );
+        entry.idleBalance = adapter.idleBalance;
+        entry.positions = await adapter.positions(mandateId);
+      }
+      const hash = syntheticPaperHash(`paper-force-open-${mandateId}`);
+      const tx: TxRecord = {
+        at: nowUnix(),
+        mandateId,
+        label: "[paper] force_open (unchecked)",
+        hash,
+        status,
+        ...(error ? { error } : {}),
+        explorerUrl: txExplorerUrl(hash),
+      };
+      this.recordTx(tx);
+      this.emitState();
+      return { tx, contractErrorCode };
+    }
+
+    const stellar = this.stellar!;
+    const { signed, closeTime } = await stellar.buildSignedPriceReport(
+      tick,
+      this.reportSignerSeed!,
+    );
+    this.latestReport = {
+      market: this.venue.market,
+      signedHex: Buffer.from(signed).toString("hex"),
+      observedAt: closeTime,
+      savedAt: nowUnix(),
+    };
+
+    const priceBound = computePriceBound("open", "long", tick);
+    const res = await entry.client!.openUnchecked(this.agentSigner!, {
+      market: this.venue.market,
+      side: "long",
+      notional,
+      margin,
+      priceBound,
+      signedPrice: signed,
+    });
+
+    const tx: TxRecord = {
+      at: nowUnix(),
+      mandateId,
+      label: "force_open (unchecked)",
+      hash: res.txHash,
+      status: res.status,
+      ...(res.error ? { error: res.error } : {}),
+      explorerUrl: txExplorerUrl(res.txHash),
+    };
+    this.recordTx(tx);
+
+    // Log into decisions.jsonl so the decision log also shows the on-chain rejection.
+    const sink = new JsonlDecisionSink(defaultDecisionsPath(this.repoRoot, mandateId));
+    const decision: Decision = {
+      id: `d-force-${nowUnix()}-${randomBytes(3).toString("hex")}`,
+      at: nowUnix(),
+      mandate: mandateId,
+      strategy: entry.config.strategy,
+      runMode: this.runMode,
+      observation: {
+        tick,
+        positions: entry.positions,
+        equity: computeEquity(entry.idleBalance, entry.positions, tick),
+        mode: entry.mandate.mode,
+      },
+      intent: {
+        kind: "open",
+        market: this.venue.market,
+        side: "long",
+        notional,
+        margin,
+      },
+      rationale: "operator triggered unchecked force-open (bypassing off-chain verdict)",
+      verdict: { kind: "allowed" },
+      outcome: {
+        kind: "submitted",
+        txHash: res.txHash,
+        status: res.status,
+        ...(res.error ? { error: res.error } : {}),
+      },
+    };
+    sink.append(decision);
+    this.emit({ event: "decision", data: decision });
+
+    await this.refreshLiveState();
+    return { tx, contractErrorCode: res.contractErrorCode ?? null };
+  }
+
+  async getLatestSignedReport(): Promise<SignedReportRecord | null> {
+    if (this.runMode !== "live" || !this.stellar || !this.reportSignerSeed) {
+      return null;
+    }
+    const { closeTime } = await this.stellar.latestLedger();
+    if (
+      this.latestReport &&
+      closeTime - this.latestReport.observedAt <= 30 &&
+      this.latestReport.observedAt <= closeTime + 10
+    ) {
+      return this.latestReport;
+    }
+    const tick = this.latestTick ?? (await fetchLiveXlmPrice(this.venue.feedId));
+    const { signed, closeTime: reportTime } = await this.stellar.buildSignedPriceReport(
+      tick,
+      this.reportSignerSeed,
+    );
+    this.latestReport = {
+      market: this.venue.market,
+      signedHex: Buffer.from(signed).toString("hex"),
+      observedAt: reportTime,
+      savedAt: nowUnix(),
+    };
+    return this.latestReport;
+  }
+
+  async unwindAsStranger(mandateId: ContractId): Promise<{
+    tx: TxRecord;
+    reason: UnwindReason;
+    stranger: AccountId;
+    ownerBalanceBefore: TokenAmount;
+    ownerBalanceAfter: TokenAmount;
+    returnedToOwner: TokenAmount;
+    bountyPaid: TokenAmount;
+  }> {
+    const entry = this.requireMandate(mandateId);
+
+    if (this.runMode === "paper") {
+      const reason = this.computePaperUnwindable(entry);
+      if (!reason) {
+        throw new Error(`Paper Mandate ${mandateId} is not unwindable yet`);
+      }
+      const stranger = createEphemeralSigner();
+      const ownerBefore = this.ownerUsdcBalance ?? parseTokenAmount(0n);
+      const tick = this.latestTick ?? (await fetchLiveXlmPrice(this.venue.feedId));
+      const { bountyPaid, returnedToOwner } = entry.simAdapter!.unwind(
+        tick,
+        entry.mandate.limits.unwindBounty,
+      );
+      entry.idleBalance = entry.simAdapter!.idleBalance;
+      entry.positions = [];
+      entry.mandate = {
+        ...entry.mandate,
+        lifecycle: entry.simAdapter!.lifecycle,
+        mode: entry.simAdapter!.mode,
+      };
+      entry.unwindable = null;
+      const ownerAfter = parseTokenAmount(ownerBefore + returnedToOwner);
+      this.ownerUsdcBalance = ownerAfter;
+
+      const hash = syntheticPaperHash(`paper-unwind-${mandateId}`);
+      const tx: TxRecord = {
+        at: nowUnix(),
+        mandateId,
+        label: "[paper] unwind (stranger)",
+        hash,
+        status: "SUCCESS",
+        explorerUrl: txExplorerUrl(hash),
+      };
+      this.recordTx(tx);
+      this.emitState();
+      return {
+        tx,
+        reason,
+        stranger: stranger.address,
+        ownerBalanceBefore: ownerBefore,
+        ownerBalanceAfter: ownerAfter,
+        returnedToOwner,
+        bountyPaid,
+      };
+    }
+
+    const stellar = this.stellar!;
+    const client = entry.client!;
+    const [mandate, reason] = await Promise.all([client.state(), client.unwindable()]);
+    if (!reason) {
+      throw new Error(
+        `Mandate ${mandateId} is not unwindable yet (lifecycle=${mandate.lifecycle})`,
+      );
+    }
+
+    const stranger = createEphemeralSigner();
+    await fundFriendbot(stranger.address);
+    const trustRes = await stellar.ensureTrustline(stranger, TESTNET_USDC_ASSET);
+    if (trustRes.status !== "SUCCESS") {
+      throw new Error(
+        `Stranger USDC trustline failed: ${trustRes.error ?? trustRes.txHash}`,
+      );
+    }
+    this.recordTx({
+      at: nowUnix(),
+      mandateId,
+      label: "stranger USDC trustline",
+      hash: trustRes.txHash,
+      status: trustRes.status,
+      explorerUrl: txExplorerUrl(trustRes.txHash),
+    });
+
+    const { closeTime } = await stellar.latestLedger();
+    const priceMap = new Map<ContractId, Uint8Array>();
+    for (const v of mandate.limits.venues) {
+      if (v.kind !== "perp") continue;
+      if (
+        this.latestReport &&
+        this.latestReport.market === v.market &&
+        closeTime - this.latestReport.observedAt <= 55 &&
+        this.latestReport.observedAt <= closeTime + 10
+      ) {
+        priceMap.set(v.market, Uint8Array.from(Buffer.from(this.latestReport.signedHex, "hex")));
+      } else {
+        const tick = this.latestTick ?? (await fetchLiveXlmPrice(v.feedId));
+        const { signed, closeTime: reportTime } = await stellar.buildSignedPriceReport(
+          tick,
+          this.reportSignerSeed!,
+        );
+        this.latestReport = {
+          market: v.market,
+          signedHex: Buffer.from(signed).toString("hex"),
+          observedAt: reportTime,
+          savedAt: nowUnix(),
+        };
+        priceMap.set(v.market, signed);
+      }
+    }
+
+    const [ownerBefore, strangerBefore] = await Promise.all([
+      stellar.tokenBalance(mandate.token, mandate.owner),
+      stellar.tokenBalance(mandate.token, stranger.address),
+    ]);
+
+    const unwindRes = await client.unwind(stranger, priceMap);
+    const tx: TxRecord = {
+      at: nowUnix(),
+      mandateId,
+      label: "unwind (stranger)",
+      hash: unwindRes.txHash,
+      status: unwindRes.status,
+      ...(unwindRes.error ? { error: unwindRes.error } : {}),
+      explorerUrl: txExplorerUrl(unwindRes.txHash),
+    };
+    this.recordTx(tx);
+
+    if (unwindRes.status !== "SUCCESS") {
+      throw new Error(`Stranger unwind failed: ${unwindRes.error ?? unwindRes.txHash}`);
+    }
+
+    const [ownerAfter, strangerAfter] = await Promise.all([
+      stellar.tokenBalance(mandate.token, mandate.owner),
+      stellar.tokenBalance(mandate.token, stranger.address),
+    ]);
+    const bountyPaid = parseTokenAmount(strangerAfter - strangerBefore);
+    const returnedToOwner = parseTokenAmount(
+      typeof unwindRes.returnValue === "bigint"
+        ? unwindRes.returnValue
+        : ownerAfter - ownerBefore,
+    );
+
+    await this.refreshLiveState();
+    return {
+      tx,
+      reason,
+      stranger: stranger.address,
+      ownerBalanceBefore: ownerBefore,
+      ownerBalanceAfter: ownerAfter,
+      returnedToOwner,
+      bountyPaid,
+    };
+  }
+}
+
+export function defaultLimitsForm(): LimitsForm {
+  return {
+    maxOrderNotional: parseTokenAmount(100_000_000n), // 10 USDC
+    maxPositionNotional: parseTokenAmount(200_000_000n), // 20 USDC
+    maxLeverageBps: parseBps(50_000), // 5x
+    expiresInLedgers: 17_280, // ~1 day
+    heartbeatLedgers: 12, // ~1 min
+    unwindBounty: parseTokenAmount(1_000_000n), // 0.1 USDC
+    maxDailyLoss: parseTokenAmount(10_000_000n), // 1 USDC
+    maxDrawdownBps: parseBps(500), // 5%
+  };
+}
+
+export { DEFAULT_LOSS_LIMITS, parseStrategyId };
