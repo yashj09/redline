@@ -210,9 +210,7 @@ describe("runner replay determinism and decision log", () => {
 
     const nowSec = Math.floor(Date.now() / 1000);
     await runner.processTick(makeTick("0.1200", nowSec));
-    // Rising tick triggers open -> fails transiently, logged instead of throwing
     await runner.processTick(makeTick("0.1220", nowSec + 1));
-    // Next rising tick retries open -> succeeds
     await runner.processTick(makeTick("0.1240", nowSec + 2));
 
     expect(errors.length).toBe(1);

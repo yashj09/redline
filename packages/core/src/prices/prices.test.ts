@@ -158,14 +158,12 @@ describe("switchable price source", () => {
       }),
     });
 
-    // Starts in live mode
     expect(src.activeScenario()).toBeNull();
     const live1 = await src.pollOnce(XLM_FEED);
     expect(live1.source).toBe("live");
     expect(live1.scenario).toBeUndefined();
     expect(live1.price).toBe(decimalToPrice18("0.1200"));
 
-    // Switch to rally anchored at live price 0.1200
     src.setScenario("rally");
     expect(src.activeScenario()).toBe("rally");
     expect(src.kind).toBe("scenario");
@@ -179,10 +177,8 @@ describe("switchable price source", () => {
     const r40 = await src.pollOnce(XLM_FEED);
     expect(r40.source).toBe("scenario");
     expect(r40.scenario).toBe("rally");
-    // +3% of 0.1200 = 0.1236
     expect(r40.price).toBe(decimalToPrice18("0.1236"));
 
-    // Switch to crash — still anchored at live price 0.1200, not compounded on rally
     src.setScenario("crash");
     expect(src.activeScenario()).toBe("crash");
     clock += 60;
@@ -191,7 +187,6 @@ describe("switchable price source", () => {
     expect(c60.scenario).toBe("crash");
     expect(c60.price).toBe(decimalToPrice18("0.1020"));
 
-    // Switch back to live
     livePriceStr = "0.1215";
     clock += 5;
     src.setScenario(null);

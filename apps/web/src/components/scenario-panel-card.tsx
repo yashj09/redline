@@ -25,6 +25,7 @@ interface ScenarioPanelCardProps {
   readonly activeScenario: string | null;
   readonly selectedStrategy: StrategyRow | null;
   readonly busy: boolean;
+  readonly forceOpenPending: boolean;
   readonly lastForceOpen: { readonly tx: TxRecord; readonly contractErrorCode: number | null } | null;
   readonly onScenario: (name: string | null) => Promise<void>;
   readonly onForceOpen: () => Promise<void>;
@@ -34,6 +35,7 @@ export function ScenarioPanelCard({
   activeScenario,
   selectedStrategy,
   busy,
+  forceOpenPending,
   lastForceOpen,
   onScenario,
   onForceOpen,
@@ -103,7 +105,7 @@ export function ScenarioPanelCard({
               disabled={!selectedStrategy || busy}
               onClick={() => void onForceOpen()}
             >
-              {busy ? <Spinner data-icon="inline-start" /> : <FlameIcon data-icon="inline-start" />}
+              {forceOpenPending ? <Spinner data-icon="inline-start" /> : <FlameIcon data-icon="inline-start" />}
               Try a trade anyway
             </Button>
           </div>

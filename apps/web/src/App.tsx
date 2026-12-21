@@ -508,6 +508,7 @@ export function App() {
                 activeScenario={activeScenario}
                 selectedStrategy={selectedStrategy}
                 busy={isBusy}
+                forceOpenPending={busyAction === "force-open"}
                 lastForceOpen={lastForceOpen}
                 onScenario={handleScenario}
                 onForceOpen={handleForceOpen}

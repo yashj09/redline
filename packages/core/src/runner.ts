@@ -10,6 +10,7 @@ import {
   type Outcome,
   type PriceSource,
   type PriceSourceKind,
+  type PositionView,
   type PriceTick,
   type RunMode,
   type RunModeSpec,
@@ -467,7 +468,7 @@ export class Runner<S> {
   async processTick(tick: PriceTick): Promise<void> {
     const at = this.clock.now(tick);
     let snapshot: MandateSnapshot;
-    let positions: readonly import("./domain.js").PositionView[];
+    let positions: readonly PositionView[];
     try {
       snapshot = await this.stateSource.read();
       positions = await this.adapter.positions(snapshot.mandate.id);
