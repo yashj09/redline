@@ -7,7 +7,9 @@
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
-    "cli": "pnpm --filter @redline/cli start"
+    "cli": "pnpm --filter @redline/cli start",
+    "demo": "tsx scripts/demo.ts --mode paper",
+    "demo:live": "tsx scripts/demo.ts --mode live"
   },
   "dependencies": {
     "@redline/core": "workspace:*",
