@@ -6,6 +6,7 @@ import { ScenarioPriceSource, type ScenarioPriceSourceOptions } from "./scenario
 export * from "./decimal.js";
 export * from "./live.js";
 export * from "./scenario.js";
+export * from "./switchable.js";
 export * from "./replay.js";
 
 export interface CreatePriceSourceOptions {

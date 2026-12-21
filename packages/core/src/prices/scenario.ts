@@ -30,6 +30,15 @@ export const SCENARIOS: Readonly<Record<string, ScenarioDefinition>> = {
       return lerp(1.0, 0.85, elapsedSec / 60);
     },
   },
+  rally: {
+    name: "rally",
+    description: "+3% linear climb over 40 seconds, then flat at 1.03x",
+    multiplierAt(elapsedSec: number): number {
+      if (elapsedSec <= 0) return 1.0;
+      if (elapsedSec >= 40) return 1.03;
+      return lerp(1.0, 1.03, elapsedSec / 40);
+    },
+  },
   "round-trip": {
     name: "round-trip",
     description: "Flat warmup, +4% ramp up to trigger open, hold past 30s lock, then -8% ramp down to close",
@@ -49,6 +58,30 @@ export function getScenario(name: string): ScenarioDefinition {
     throw new Error(`Unknown scenario "${name}". Available: ${Object.keys(SCENARIOS).join(", ")}`);
   }
   return found;
+}
+
+export function scaleTickWithScenario(
+  feedId: FeedId,
+  anchor: PriceTick,
+  definition: ScenarioDefinition,
+  elapsedSec: number,
+  observedAt: UnixSeconds,
+): PriceTick {
+  const mult = definition.multiplierAt(elapsedSec);
+  const price = scalePrice18(anchor.price, mult);
+  const rawBid = scalePrice18(anchor.bid, mult);
+  const rawAsk = scalePrice18(anchor.ask, mult);
+  const bid = rawBid <= price ? rawBid : price;
+  const ask = rawAsk >= price ? rawAsk : parsePrice18(price);
+  return {
+    feedId,
+    price,
+    bid,
+    ask,
+    observedAt: parseUnixSeconds(observedAt),
+    source: "scenario",
+    scenario: definition.name,
+  };
 }
 
 export interface ScenarioPriceSourceOptions {
@@ -96,21 +129,7 @@ export class ScenarioPriceSource implements PriceSource {
   }
 
   tickAt(feedId: FeedId, anchor: PriceTick, elapsedSec: number, observedAt: UnixSeconds): PriceTick {
-    const mult = this.definition.multiplierAt(elapsedSec);
-    const price = scalePrice18(anchor.price, mult);
-    const rawBid = scalePrice18(anchor.bid, mult);
-    const rawAsk = scalePrice18(anchor.ask, mult);
-    const bid = rawBid <= price ? rawBid : price;
-    const ask = rawAsk >= price ? rawAsk : parsePrice18(price);
-    return {
-      feedId,
-      price,
-      bid,
-      ask,
-      observedAt: parseUnixSeconds(observedAt),
-      source: "scenario",
-      scenario: this.definition.name,
-    };
+    return scaleTickWithScenario(feedId, anchor, this.definition, elapsedSec, observedAt);
   }
 
   async pollOnce(feedId: FeedId): Promise<PriceTick> {

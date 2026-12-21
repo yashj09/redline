@@ -21,6 +21,7 @@ import {
   price18ToDecimal,
   ReplayPriceSource,
   ScenarioPriceSource,
+  SwitchablePriceSource,
 } from "./index.js";
 
 const XLM_FEED = parseFeedId("000358cb12b1f5bbeca8b5b4666025a40b15520af1f82516ee2fb9a335055e9a");
@@ -128,8 +129,79 @@ describe("scenario price source", () => {
     expect(rt.multiplierAt(105)).toBeCloseTo(0.95, 5);
   });
 
+  it("rally scenario climbs +3% over 40s then stays flat", () => {
+    const rally = getScenario("rally");
+    expect(rally.multiplierAt(0)).toBe(1);
+    expect(rally.multiplierAt(20)).toBeCloseTo(1.015, 5);
+    expect(rally.multiplierAt(40)).toBeCloseTo(1.03, 5);
+    expect(rally.multiplierAt(90)).toBeCloseTo(1.03, 5);
+  });
+
   it("rejects unknown scenarios", () => {
     expect(() => getScenario("nonexistent")).toThrow(/Unknown scenario/);
+  });
+});
+
+describe("switchable price source", () => {
+  it("anchors scenarios at the current live price, labels ticks, and switches cleanly back to live", async () => {
+    let clock = 1_797_770_000;
+    let livePriceStr = "0.1200";
+    const src = new SwitchablePriceSource({
+      now: () => parseUnixSeconds(clock),
+      liveFetcher: async (feedId) => ({
+        feedId,
+        price: decimalToPrice18(livePriceStr),
+        bid: decimalToPrice18(livePriceStr),
+        ask: decimalToPrice18(livePriceStr),
+        observedAt: parseUnixSeconds(clock),
+        source: "live",
+      }),
+    });
+
+    // Starts in live mode
+    expect(src.activeScenario()).toBeNull();
+    const live1 = await src.pollOnce(XLM_FEED);
+    expect(live1.source).toBe("live");
+    expect(live1.scenario).toBeUndefined();
+    expect(live1.price).toBe(decimalToPrice18("0.1200"));
+
+    // Switch to rally anchored at live price 0.1200
+    src.setScenario("rally");
+    expect(src.activeScenario()).toBe("rally");
+    expect(src.kind).toBe("scenario");
+
+    const r0 = await src.pollOnce(XLM_FEED);
+    expect(r0.source).toBe("scenario");
+    expect(r0.scenario).toBe("rally");
+    expect(r0.price).toBe(decimalToPrice18("0.1200"));
+
+    clock += 40;
+    const r40 = await src.pollOnce(XLM_FEED);
+    expect(r40.source).toBe("scenario");
+    expect(r40.scenario).toBe("rally");
+    // +3% of 0.1200 = 0.1236
+    expect(r40.price).toBe(decimalToPrice18("0.1236"));
+
+    // Switch to crash — still anchored at live price 0.1200, not compounded on rally
+    src.setScenario("crash");
+    expect(src.activeScenario()).toBe("crash");
+    clock += 60;
+    const c60 = await src.pollOnce(XLM_FEED);
+    expect(c60.source).toBe("scenario");
+    expect(c60.scenario).toBe("crash");
+    expect(c60.price).toBe(decimalToPrice18("0.1020"));
+
+    // Switch back to live
+    livePriceStr = "0.1215";
+    clock += 5;
+    src.setScenario(null);
+    expect(src.activeScenario()).toBeNull();
+    expect(src.kind).toBe("live");
+
+    const live2 = await src.pollOnce(XLM_FEED);
+    expect(live2.source).toBe("live");
+    expect(live2.scenario).toBeUndefined();
+    expect(live2.price).toBe(decimalToPrice18("0.1215"));
   });
 });
 
