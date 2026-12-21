@@ -10,7 +10,9 @@ import {
   parseLedgerSeq,
   parseStrategyId,
   parseTokenAmount,
+  parseUnixSeconds,
   type Mandate,
+  type PriceTick,
   type Venue,
 } from "./domain.js";
 import {
@@ -20,8 +22,10 @@ import {
   readRecentDecisions,
 } from "./decision-log.js";
 import { heartbeatIntervalLedgers } from "./heartbeat.js";
+import { decimalToPrice18 } from "./prices/decimal.js";
 import { Runner } from "./runner.js";
 import { createTrendStrategy } from "./strategies/trend.js";
+import { SimulatedVenueAdapter } from "./venues/simulated.js";
 
 const MARKET = parseContractId("CAJ3A5JMM223OKDKEHWCKX43JHNPEMMWW5UHYIKZOW4SYEPWP5LKH5XP");
 const MANDATE_ID = parseContractId("CCVHJS4CY7GR76WGSJRPBFWVKF4IQ33ANHR7CDBT5D4JBMANDZQA64GW");
@@ -164,5 +168,60 @@ describe("runner replay determinism and decision log", () => {
     expect(heartbeatIntervalLedgers(60)).toBe(20);
     expect(heartbeatIntervalLedgers(12)).toBe(4);
     expect(heartbeatIntervalLedgers(2)).toBe(1);
+  });
+
+  it("logs transient execution errors and continues processing subsequent ticks", async () => {
+    const sink = new InMemoryDecisionSink();
+    const errors: unknown[] = [];
+    const sim = new SimulatedVenueAdapter({
+      venue: VENUE,
+      initialBalance: parseTokenAmount(200_000_000n),
+    });
+
+    let failNext = true;
+    const flakyAdapter: typeof sim = Object.create(sim);
+    flakyAdapter.execute = async (mandate, intent, tick) => {
+      if (intent.kind === "open" && failNext) {
+        failNext = false;
+        throw new Error("RPC timeout: txBadSeq");
+      }
+      return sim.execute(mandate, intent, tick);
+    };
+
+    const runner = new Runner({
+      runMode: "paper",
+      mandate: makeReplayMandate(),
+      venue: VENUE,
+      strategy: createTrendStrategy({ market: MARKET, warmupTicks: 1, entryThresholdBps: 5 }),
+      venueAdapter: flakyAdapter,
+      decisionSink: sink,
+      continueOnTransientError: true,
+      onError: (e) => errors.push(e),
+    });
+
+    const makeTick = (price: string, ts: number): PriceTick => ({
+      feedId: FEED,
+      price: decimalToPrice18(price),
+      bid: decimalToPrice18(price),
+      ask: decimalToPrice18(price),
+      observedAt: parseUnixSeconds(ts),
+      source: "live",
+    });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    await runner.processTick(makeTick("0.1200", nowSec));
+    // Rising tick triggers open -> fails transiently, logged instead of throwing
+    await runner.processTick(makeTick("0.1220", nowSec + 1));
+    // Next rising tick retries open -> succeeds
+    await runner.processTick(makeTick("0.1240", nowSec + 2));
+
+    expect(errors.length).toBe(1);
+    const blocked = sink.records.find(
+      (d) => d.verdict.kind === "blocked" && d.verdict.reason.includes("txBadSeq"),
+    );
+    expect(blocked).toBeDefined();
+    expect(blocked?.outcome.kind).toBe("skipped");
+    const succeeded = sink.records.find((d) => d.intent.kind === "open" && d.outcome.kind === "simulated");
+    expect(succeeded).toBeDefined();
   });
 });

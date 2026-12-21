@@ -1,4 +1,5 @@
-import { Contract, xdr } from "@stellar/stellar-sdk";
+import { randomBytes } from "node:crypto";
+import { Address as SdkAddress, Contract, Networks, Operation, xdr } from "@stellar/stellar-sdk";
 import {
   MODES,
   parseAccountId,
@@ -24,6 +25,7 @@ import {
 } from "./domain.js";
 import {
   MAX_I128,
+  deriveContractId,
   scAddress,
   scBool,
   scBytes,
@@ -196,7 +198,7 @@ function encodeVenueScVal(venue: Venue): xdr.ScVal {
   return xdr.ScVal.scvVec([scSymbol("Lending"), scAddress(venue.pool)]);
 }
 
-function encodeLimitsScVal(limits: Limits): xdr.ScVal {
+export function encodeLimitsScVal(limits: Limits): xdr.ScVal {
   return scStruct({
     expires_at_ledger: scU32(limits.expiresAtLedger),
     heartbeat_ledgers: scU32(limits.heartbeatLedgers),
@@ -206,6 +208,40 @@ function encodeLimitsScVal(limits: Limits): xdr.ScVal {
     unwind_bounty: scI128(limits.unwindBounty),
     venues: xdr.ScVal.scvVec(limits.venues.map(encodeVenueScVal)),
   });
+}
+
+export interface DeployMandateOptions {
+  readonly owner: AccountId;
+  readonly agent: AccountId;
+  readonly token: ContractId;
+  readonly router: ContractId;
+  readonly limits: Limits;
+  readonly wasmHash: string;
+  readonly salt?: Uint8Array;
+  readonly networkPassphrase?: string;
+}
+
+export function buildDeployMandateOperation(opts: DeployMandateOptions): {
+  readonly op: xdr.Operation;
+  readonly salt: Uint8Array;
+  readonly mandateId: ContractId;
+} {
+  const salt = opts.salt ?? new Uint8Array(randomBytes(32));
+  const wasmHashBytes = Buffer.from(opts.wasmHash, "hex");
+  const mandateId = deriveContractId(opts.owner, salt, opts.networkPassphrase ?? Networks.TESTNET);
+  const op = Operation.createCustomContract({
+    address: new SdkAddress(opts.owner),
+    wasmHash: wasmHashBytes,
+    salt,
+    constructorArgs: [
+      scAddress(opts.owner),
+      scAddress(opts.agent),
+      scAddress(opts.token),
+      scAddress(opts.router),
+      encodeLimitsScVal(opts.limits),
+    ],
+  });
+  return { op, salt, mandateId };
 }
 
 export interface OpenOrderArgs {
@@ -253,19 +289,32 @@ export class MandateClient {
     return this.stellar.tokenBalance(token, this.id);
   }
 
+  buildDepositOp(amount: TokenAmount): xdr.Operation {
+    return this.contract.call("deposit", scI128(amount));
+  }
+
+  buildWithdrawOp(amount: TokenAmount): xdr.Operation {
+    return this.contract.call("withdraw", scI128(amount));
+  }
+
+  buildSetModeOp(callerAddress: AccountId, to: Mode): xdr.Operation {
+    return this.contract.call("set_mode", scAddress(callerAddress), scU32(modeToDiscriminant(to)));
+  }
+
+  buildKillOp(): xdr.Operation {
+    return this.contract.call("kill");
+  }
+
   async deposit(owner: Signer, amount: TokenAmount): Promise<TxSubmissionResult> {
-    return this.stellar.submitOperation(owner, this.contract.call("deposit", scI128(amount)));
+    return this.stellar.submitOperation(owner, this.buildDepositOp(amount));
   }
 
   async withdraw(owner: Signer, amount: TokenAmount): Promise<TxSubmissionResult> {
-    return this.stellar.submitOperation(owner, this.contract.call("withdraw", scI128(amount)));
+    return this.stellar.submitOperation(owner, this.buildWithdrawOp(amount));
   }
 
   async setMode(caller: Signer, to: Mode): Promise<TxSubmissionResult> {
-    return this.stellar.submitOperation(
-      caller,
-      this.contract.call("set_mode", scAddress(caller.address), scU32(modeToDiscriminant(to))),
-    );
+    return this.stellar.submitOperation(caller, this.buildSetModeOp(caller.address, to));
   }
 
   async setLimits(owner: Signer, limits: Limits): Promise<TxSubmissionResult> {
@@ -298,6 +347,22 @@ export class MandateClient {
     );
   }
 
+  async openUnchecked(agent: Signer, args: OpenOrderArgs): Promise<TxSubmissionResult> {
+    return this.stellar.landFailingInvocation(agent, {
+      validTemplateOp: this.contract.call("state"),
+      contractId: this.id,
+      fnName: "open",
+      fnArgs: [
+        scAddress(args.market),
+        scBool(args.side === "long"),
+        scI128(args.notional),
+        scI128(args.margin),
+        scI128(args.priceBound),
+        scBytes(args.signedPrice),
+      ],
+    });
+  }
+
   async reduce(agent: Signer, args: ReduceOrderArgs): Promise<TxSubmissionResult> {
     const notional = args.notional === "all" ? MAX_I128 : args.notional;
     return this.stellar.submitOperation(
@@ -321,7 +386,7 @@ export class MandateClient {
   }
 
   async kill(owner: Signer): Promise<TxSubmissionResult> {
-    return this.stellar.submitOperation(owner, this.contract.call("kill"));
+    return this.stellar.submitOperation(owner, this.buildKillOp());
   }
 
   async unwind(

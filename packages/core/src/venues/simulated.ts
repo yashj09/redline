@@ -65,6 +65,63 @@ export class SimulatedVenueAdapter implements VenueAdapter {
     this.currentMode = to;
   }
 
+  deposit(amount: TokenAmount): void {
+    if (this.currentLifecycle !== "Active") {
+      throw new Error(`Simulated Mandate is ${this.currentLifecycle}, cannot deposit`);
+    }
+    if (amount <= 0n) {
+      throw new Error("Deposit amount must be positive");
+    }
+    this.balance += amount;
+  }
+
+  withdraw(amount: TokenAmount): void {
+    if (this.currentLifecycle === "Unwound") {
+      throw new Error("Simulated Mandate is Unwound, cannot withdraw");
+    }
+    if (amount <= 0n || amount > this.balance) {
+      throw new Error("Insufficient simulated Mandate idle balance for withdrawal");
+    }
+    this.balance -= amount;
+  }
+
+  kill(): void {
+    if (this.currentLifecycle !== "Active") {
+      throw new Error(`Simulated Mandate is ${this.currentLifecycle}, cannot kill`);
+    }
+    this.currentLifecycle = "Killed";
+    this.currentMode = "Stopped";
+  }
+
+  unwind(tick: PriceTick, bounty: TokenAmount): { bountyPaid: TokenAmount; returnedToOwner: TokenAmount } {
+    if (this.currentLifecycle === "Unwound") {
+      throw new Error("Simulated Mandate already Unwound");
+    }
+    for (const [side, existing] of [...this.openPositions.entries()]) {
+      const fillPrice = side === "long" ? tick.bid : tick.ask;
+      const delta =
+        side === "long" ? fillPrice - existing.entryPrice : existing.entryPrice - fillPrice;
+      const realizedPnl = (existing.notional * delta) / existing.entryPrice;
+      const returned = existing.margin + realizedPnl;
+      if (this.balance >= this.execFee) {
+        this.balance -= this.execFee;
+      }
+      if (returned > 0n) {
+        this.balance += returned;
+      }
+      this.openPositions.delete(side);
+    }
+    const paidBounty = this.balance >= bounty ? bounty : this.balance;
+    const toOwner = this.balance - paidBounty;
+    this.balance = 0n;
+    this.currentLifecycle = "Unwound";
+    this.currentMode = "Stopped";
+    return {
+      bountyPaid: parseTokenAmount(paidBounty),
+      returnedToOwner: parseTokenAmount(toOwner),
+    };
+  }
+
   async positions(_holder: Address): Promise<readonly PositionView[]> {
     const out: PositionView[] = [];
     const longPos = this.openPositions.get("long");

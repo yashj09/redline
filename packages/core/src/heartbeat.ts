@@ -49,12 +49,21 @@ export function heartbeatIntervalLedgers(heartbeatLedgers: number): number {
 export interface HeartbeatController {
   start(): void;
   stop(): Promise<void>;
+  setSending(enabled: boolean): void;
+  isSending(): boolean;
   records(): readonly HeartbeatRecord[];
 }
 
 export class NoopHeartbeatController implements HeartbeatController {
+  private sending = true;
   start(): void {}
   async stop(): Promise<void> {}
+  setSending(enabled: boolean): void {
+    this.sending = enabled;
+  }
+  isSending(): boolean {
+    return this.sending;
+  }
   records(): readonly HeartbeatRecord[] {
     return [];
   }
@@ -87,6 +96,7 @@ export class LiveHeartbeatController implements HeartbeatController {
   private timer: ReturnType<typeof setInterval> | null = null;
   private inflight: Promise<void> | null = null;
   private stopped = false;
+  private sending = true;
 
   constructor(options: LiveHeartbeatOptions) {
     this.stellar = options.stellar;
@@ -105,6 +115,17 @@ export class LiveHeartbeatController implements HeartbeatController {
     return this.history;
   }
 
+  isSending(): boolean {
+    return this.sending;
+  }
+
+  setSending(enabled: boolean): void {
+    this.sending = enabled;
+    if (enabled && this.timer && !this.stopped) {
+      this.trigger(true);
+    }
+  }
+
   private record(rec: HeartbeatRecord): void {
     this.history.push(rec);
     this.sink?.append(rec);
@@ -112,7 +133,7 @@ export class LiveHeartbeatController implements HeartbeatController {
   }
 
   private async checkAndBeat(force = false): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || !this.sending) return;
     try {
       const { sequence } = await this.stellar.latestLedger();
       if (!force && sequence - this.lastHeartbeatLedger < this.intervalLedgers) {
@@ -141,7 +162,7 @@ export class LiveHeartbeatController implements HeartbeatController {
   }
 
   private trigger(force = false): void {
-    if (this.stopped || this.inflight) return;
+    if (this.stopped || !this.sending || this.inflight) return;
     this.inflight = this.checkAndBeat(force).finally(() => {
       this.inflight = null;
     });

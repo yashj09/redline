@@ -34,7 +34,9 @@ import {
   type ReplayPriceSource,
 } from "./prices/index.js";
 import {
+  adjustRiskStateForCashFlow,
   evaluateRisk,
+  initRiskState,
   loadRiskStateFile,
   saveRiskStateFile,
   type RiskState,
@@ -222,6 +224,9 @@ export interface RunnerOptions<S> {
   readonly staleAfterSeconds?: number;
   readonly priceSource?: PriceSource;
   readonly priceSourceOptions?: CreatePriceSourceOptions;
+  readonly venueAdapter?: VenueAdapter;
+  readonly heartbeatController?: HeartbeatController;
+  readonly continueOnTransientError?: boolean;
   readonly stellar?: StellarClient;
   readonly mandateClient?: MandateClient;
   readonly agentSigner?: Signer;
@@ -229,6 +234,7 @@ export interface RunnerOptions<S> {
   readonly onDecision?: (decision: Decision) => void;
   readonly onHeartbeat?: (record: HeartbeatRecord) => void;
   readonly onSignedReport?: (record: SignedReportRecord) => void;
+  readonly onError?: (err: unknown) => void;
   readonly signal?: AbortSignal;
 }
 
@@ -255,6 +261,7 @@ export class Runner<S> {
   private readonly stateSource: MandateStateSource;
   private readonly heartbeat: HeartbeatController;
   private readonly sink: DecisionSink;
+  private readonly continueOnTransientError: boolean;
 
   private strategyState: S;
   private riskState: RiskState | null;
@@ -274,6 +281,8 @@ export class Runner<S> {
     this.spec = RUN_MODES[options.runMode];
     this.priceSourceKind = options.scenario ? "scenario" : this.spec.prices;
     this.sink = options.decisionSink ?? new InMemoryDecisionSink();
+    this.continueOnTransientError =
+      options.continueOnTransientError ?? options.runMode !== "replay";
 
     this.priceSource =
       options.priceSource ??
@@ -289,24 +298,26 @@ export class Runner<S> {
       options.onSignedReport?.(record);
     };
 
-    this.adapter = createVenueAdapter(this.spec.execution, {
-      venue: options.venue,
-      simulated: {
-        initialBalance: options.initialSimulatedBalance,
-        initialMode: options.mandate.mode,
-        initialLifecycle: options.mandate.lifecycle,
-      },
-      testnet:
-        options.stellar && options.mandateClient && options.agentSigner && options.reportSignerSeed
-          ? {
-              stellar: options.stellar,
-              mandateClient: options.mandateClient,
-              agentSigner: options.agentSigner,
-              reportSignerSeed: options.reportSignerSeed,
-              onSignedReport: handleSignedReport,
-            }
-          : undefined,
-    });
+    this.adapter =
+      options.venueAdapter ??
+      createVenueAdapter(this.spec.execution, {
+        venue: options.venue,
+        simulated: {
+          initialBalance: options.initialSimulatedBalance,
+          initialMode: options.mandate.mode,
+          initialLifecycle: options.mandate.lifecycle,
+        },
+        testnet:
+          options.stellar && options.mandateClient && options.agentSigner && options.reportSignerSeed
+            ? {
+                stellar: options.stellar,
+                mandateClient: options.mandateClient,
+                agentSigner: options.agentSigner,
+                reportSignerSeed: options.reportSignerSeed,
+                onSignedReport: handleSignedReport,
+              }
+            : undefined,
+      });
 
     this.clock = CLOCK_REGISTRY[this.spec.network]();
     this.stateSource = MANDATE_STATE_REGISTRY[this.spec.execution]({
@@ -316,20 +327,22 @@ export class Runner<S> {
       stellar: options.stellar,
     });
 
-    this.heartbeat = createHeartbeatController(this.spec.execution, {
-      live:
-        options.stellar && options.mandateClient && options.agentSigner
-          ? {
-              stellar: options.stellar,
-              mandateClient: options.mandateClient,
-              agentSigner: options.agentSigner,
-              heartbeatLedgers: options.mandate.limits.heartbeatLedgers,
-              initialLastHeartbeatLedger: options.mandate.lastHeartbeatLedger,
-              sink: options.heartbeatSink,
-              onHeartbeat: options.onHeartbeat,
-            }
-          : undefined,
-    });
+    this.heartbeat =
+      options.heartbeatController ??
+      createHeartbeatController(this.spec.execution, {
+        live:
+          options.stellar && options.mandateClient && options.agentSigner
+            ? {
+                stellar: options.stellar,
+                mandateClient: options.mandateClient,
+                agentSigner: options.agentSigner,
+                heartbeatLedgers: options.mandate.limits.heartbeatLedgers,
+                initialLastHeartbeatLedger: options.mandate.lastHeartbeatLedger,
+                sink: options.heartbeatSink,
+                onHeartbeat: options.onHeartbeat,
+              }
+            : undefined,
+      });
 
     this.strategyState = options.strategy.init();
     this.riskState =
@@ -340,6 +353,36 @@ export class Runner<S> {
           : null;
     this.lastEquity = options.initialSimulatedBalance ?? (0n as TokenAmount);
     this.lastMode = options.mandate.mode;
+  }
+
+  getVenueAdapter(): VenueAdapter {
+    return this.adapter;
+  }
+
+  getHeartbeatController(): HeartbeatController {
+    return this.heartbeat;
+  }
+
+  getRiskState(): RiskState | null {
+    return this.riskState;
+  }
+
+  resetRiskState(equity: TokenAmount, at?: UnixSeconds): RiskState {
+    const now = at ?? parseUnixSeconds(Math.floor(Date.now() / 1000));
+    this.riskState = initRiskState(equity, now);
+    if (this.options.riskStatePath) {
+      saveRiskStateFile(this.options.riskStatePath, this.riskState);
+    }
+    return this.riskState;
+  }
+
+  recordCashFlow(delta: TokenAmount): RiskState | null {
+    if (!this.riskState) return null;
+    this.riskState = adjustRiskStateForCashFlow(this.riskState, delta);
+    if (this.options.riskStatePath) {
+      saveRiskStateFile(this.options.riskStatePath, this.riskState);
+    }
+    return this.riskState;
   }
 
   private nextDecisionId(at: UnixSeconds): string {
@@ -402,6 +445,14 @@ export class Runner<S> {
           outcome: { kind: "skipped" },
         };
       }
+      if (this.continueOnTransientError) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.options.onError?.(err);
+        return {
+          verdict: { kind: "blocked", by: "chain", reason: `transient error: ${message}` },
+          outcome: { kind: "skipped" },
+        };
+      }
       throw err;
     }
   }
@@ -415,8 +466,18 @@ export class Runner<S> {
 
   async processTick(tick: PriceTick): Promise<void> {
     const at = this.clock.now(tick);
-    let snapshot = await this.stateSource.read();
-    let positions = await this.adapter.positions(snapshot.mandate.id);
+    let snapshot: MandateSnapshot;
+    let positions: readonly import("./domain.js").PositionView[];
+    try {
+      snapshot = await this.stateSource.read();
+      positions = await this.adapter.positions(snapshot.mandate.id);
+    } catch (err) {
+      if (this.continueOnTransientError) {
+        this.options.onError?.(err);
+        return;
+      }
+      throw err;
+    }
     let equity = computeEquity(snapshot.idleBalance, positions, tick);
     let obs: Observation = {
       tick,
@@ -494,11 +555,16 @@ export class Runner<S> {
     }
 
     if (this.isSuccessfulExecution(outcome) && stratOut.intent.kind !== "hold") {
-      snapshot = await this.stateSource.read();
-      positions = await this.adapter.positions(snapshot.mandate.id);
-      equity = computeEquity(snapshot.idleBalance, positions, tick);
-      if (this.openedOnce && this.closes > 0 && positions.length === 0) {
-        this.roundTripComplete = true;
+      try {
+        snapshot = await this.stateSource.read();
+        positions = await this.adapter.positions(snapshot.mandate.id);
+        equity = computeEquity(snapshot.idleBalance, positions, tick);
+        if (this.openedOnce && this.closes > 0 && positions.length === 0) {
+          this.roundTripComplete = true;
+        }
+      } catch (err) {
+        if (!this.continueOnTransientError) throw err;
+        this.options.onError?.(err);
       }
     }
 

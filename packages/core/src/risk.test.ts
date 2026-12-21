@@ -14,6 +14,7 @@ import {
 } from "./domain.js";
 import { decimalToPrice18 } from "./prices/decimal.js";
 import {
+  adjustRiskStateForCashFlow,
   deserializeRiskState,
   evaluateRisk,
   hasExecFeeReserveForOpen,
@@ -192,5 +193,39 @@ describe("risk engine rule table", () => {
     const json = serializeRiskState(r0.state);
     expect(json).toContain('"200000000"');
     expect(deserializeRiskState(json)).toEqual(r0.state);
+  });
+
+  it("shifts HWM and day-start baselines on owner deposits and withdrawals so cash flows do not read as PnL", () => {
+    const t0 = 1_797_700_000;
+    // Start with 20 USDC equity
+    const r0 = evaluateRisk(null, makeObs({ equity: 200_000_000n, mode: "Normal", observedAt: t0 }), LIMITS);
+
+    // Owner deposits +10 USDC -> both HWM and dayStart shift to 30 USDC; drawdown & dailyLoss remain 0
+    const afterDeposit = adjustRiskStateForCashFlow(r0.state, parseTokenAmount(100_000_000n));
+    expect(afterDeposit.highWaterMark).toBe(300_000_000n);
+    expect(afterDeposit.dayStartEquity).toBe(300_000_000n);
+
+    const r1 = evaluateRisk(
+      afterDeposit,
+      makeObs({ equity: 300_000_000n, mode: "Normal", observedAt: t0 + 10 }),
+      LIMITS,
+    );
+    expect(r1.drawdownBps).toBe(0);
+    expect(r1.dailyLoss).toBe(0n);
+    expect(r1.intent).toBeNull();
+
+    // Owner withdraws -15 USDC -> equity drops to 15 USDC, baselines shift to 15 USDC -> NOT a drawdown or daily loss!
+    const afterWithdraw = adjustRiskStateForCashFlow(r1.state, parseTokenAmount(-150_000_000n));
+    expect(afterWithdraw.highWaterMark).toBe(150_000_000n);
+    expect(afterWithdraw.dayStartEquity).toBe(150_000_000n);
+
+    const r2 = evaluateRisk(
+      afterWithdraw,
+      makeObs({ equity: 150_000_000n, mode: "Normal", observedAt: t0 + 20 }),
+      LIMITS,
+    );
+    expect(r2.drawdownBps).toBe(0);
+    expect(r2.dailyLoss).toBe(0n);
+    expect(r2.intent).toBeNull();
   });
 });

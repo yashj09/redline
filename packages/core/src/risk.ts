@@ -59,6 +59,20 @@ export function initRiskState(initialEquity: TokenAmount, now: UnixSeconds): Ris
   };
 }
 
+/**
+ * Shift HWM and day-start baselines by an owner deposit (+delta) or withdrawal (-delta)
+ * so external cash flows are never mistaken for trading PnL or drawdown.
+ */
+export function adjustRiskStateForCashFlow(state: RiskState, delta: TokenAmount): RiskState {
+  const nextHwm = state.highWaterMark + delta;
+  const nextDayStart = state.dayStartEquity + delta;
+  return {
+    ...state,
+    highWaterMark: parseTokenAmount(nextHwm > 0n ? nextHwm : 0n),
+    dayStartEquity: parseTokenAmount(nextDayStart > 0n ? nextDayStart : 0n),
+  };
+}
+
 export function requiredExecFeeReserve(
   postOpenSides: number,
   execFee: TokenAmount = ZENEX_DEFAULT_EXEC_FEE,

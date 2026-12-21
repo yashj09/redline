@@ -9,7 +9,10 @@ import {
   Keypair,
   Networks,
   Operation,
+  SorobanDataBuilder,
+  StrKey,
   TransactionBuilder,
+  hash as stellarHash,
   nativeToScVal,
   rpc,
   scValToNative,
@@ -18,6 +21,7 @@ import {
 } from "@stellar/stellar-sdk";
 import {
   parseAccountId,
+  parseContractId,
   parseLedgerSeq,
   parseTokenAmount,
   parseTxHash,
@@ -181,6 +185,25 @@ export const scStruct = (fields: Record<string, xdr.ScVal>): xdr.ScVal =>
       .sort()
       .map((key) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(key), val: fields[key]! })),
   );
+
+export function deriveContractId(
+  deployer: AccountId,
+  salt: Uint8Array,
+  networkPassphrase: string = Networks.TESTNET,
+): ContractId {
+  const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
+    new xdr.HashIdPreimageContractId({
+      networkId: stellarHash(Buffer.from(networkPassphrase)),
+      contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+        new xdr.ContractIdPreimageFromAddress({
+          address: new SdkAddress(deployer).toScAddress(),
+          salt,
+        }),
+      ),
+    }),
+  );
+  return parseContractId(StrKey.encodeContract(stellarHash(preimage.toXDR())));
+}
 
 export async function fundFriendbot(publicKey: AccountId): Promise<void> {
   const res = await fetch(`${FRIENDBOT_URL}?addr=${encodeURIComponent(publicKey)}`);
@@ -356,6 +379,13 @@ export class StellarClient {
     }
 
     const signed = signer.sign(prepared);
+    return this.sendAndPollTransaction(signed, opts.pollAttempts ?? 45);
+  }
+
+  private async sendAndPollTransaction(
+    signed: Transaction,
+    pollAttempts = 45,
+  ): Promise<TxSubmissionResult> {
     const sent = await this.server.sendTransaction(signed);
     const txHash = parseTxHash(sent.hash);
     if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
@@ -366,8 +396,9 @@ export class StellarClient {
       };
     }
 
-    const polled = await this.server.pollTransaction(txHash, { attempts: opts.pollAttempts ?? 45 });
-    const ledger = "ledger" in polled && typeof polled.ledger === "number" ? parseLedgerSeq(polled.ledger) : undefined;
+    const polled = await this.server.pollTransaction(txHash, { attempts: pollAttempts });
+    const ledger =
+      "ledger" in polled && typeof polled.ledger === "number" ? parseLedgerSeq(polled.ledger) : undefined;
 
     if (polled.status === rpc.Api.GetTransactionStatus.SUCCESS) {
       const returnValue = polled.returnValue ? scValToNative(polled.returnValue) : undefined;
@@ -394,6 +425,133 @@ export class StellarClient {
       contractErrorCode: contractErrorCode ?? undefined,
       error,
     };
+  }
+
+  async prepareOperationXdr(
+    sourceAddress: AccountId,
+    op: xdr.Operation,
+    opts: { classic?: boolean; fee?: string; timeoutSec?: number } = {},
+  ): Promise<string> {
+    const acct = await this.server.getAccount(sourceAddress);
+    const built = new TransactionBuilder(acct, {
+      fee: opts.fee ?? "100000",
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(op)
+      .setTimeout(opts.timeoutSec ?? 120)
+      .build();
+
+    if (opts.classic) {
+      return built.toXDR();
+    }
+    const sim = await this.server.simulateTransaction(built);
+    if (rpc.Api.isSimulationError(sim)) {
+      const code = extractContractErrorCode(sim.error);
+      const suffix = code !== null ? ` (${formatContractError(code)})` : "";
+      throw new SimulationError(`Transaction simulation failed${suffix}: ${sim.error}`, sim.error);
+    }
+    const prepared = rpc.assembleTransaction(built, sim).build() as Transaction;
+    return prepared.toXDR();
+  }
+
+  async submitSignedXdr(
+    signedXdr: string,
+    opts: { pollAttempts?: number } = {},
+  ): Promise<TxSubmissionResult> {
+    const parsed = TransactionBuilder.fromXDR(signedXdr, this.networkPassphrase) as Transaction;
+    const source = parseAccountId(parsed.source);
+    return this.withSignerLock(source, () =>
+      this.sendAndPollTransaction(parsed, opts.pollAttempts ?? 45),
+    );
+  }
+
+  async landFailingInvocation(
+    signer: Signer,
+    opts: {
+      readonly validTemplateOp: xdr.Operation;
+      readonly contractId: ContractId;
+      readonly fnName: string;
+      readonly fnArgs: xdr.ScVal[];
+      readonly pollAttempts?: number;
+    },
+  ): Promise<TxSubmissionResult> {
+    return this.withSignerLock(signer.address, async () => {
+      const invokeArgs = new xdr.InvokeContractArgs({
+        contractAddress: new SdkAddress(opts.contractId).toScAddress(),
+        functionName: opts.fnName,
+        args: opts.fnArgs,
+      });
+      const sourceAuth = new xdr.SorobanAuthorizationEntry({
+        credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+        rootInvocation: new xdr.SorobanAuthorizedInvocation({
+          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(invokeArgs),
+          subInvocations: [],
+        }),
+      });
+      const targetOp = Operation.invokeHostFunction({
+        func: xdr.HostFunction.hostFunctionTypeInvokeContract(invokeArgs),
+        auth: [sourceAuth],
+      });
+
+      const simCheckAcct = await this.server.getAccount(signer.address);
+      const targetSimTx = new TransactionBuilder(simCheckAcct, {
+        fee: "100000",
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(targetOp)
+        .setTimeout(120)
+        .build();
+      const targetSim = await this.server.simulateTransaction(targetSimTx);
+      if (!rpc.Api.isSimulationError(targetSim)) {
+        const prepared = rpc.assembleTransaction(targetSimTx, targetSim).build() as Transaction;
+        const signed = signer.sign(prepared);
+        return this.sendAndPollTransaction(signed, opts.pollAttempts ?? 45);
+      }
+
+      // Borrow footprint & resources from a cheap valid call on the same contract, then bump
+      // them so the on-chain tx reaches the contract check instead of failing preflight limits.
+      const templateAcct = await this.server.getAccount(signer.address);
+      const templateTx = new TransactionBuilder(templateAcct, {
+        fee: "100000",
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(opts.validTemplateOp)
+        .setTimeout(120)
+        .build();
+      const validSim = await this.server.simulateTransaction(templateTx);
+      if (rpc.Api.isSimulationError(validSim)) {
+        throw new SimulationError(
+          `Template simulation failed while preparing unchecked invocation: ${validSim.error}`,
+          validSim.error,
+        );
+      }
+
+      const rawData = validSim.transactionData.build();
+      const res = rawData.resources;
+      const baseResourceFee = BigInt(rawData.resourceFee);
+      const bumpedData = new SorobanDataBuilder(rawData)
+        .setResources(
+          res.instructions + 500_000,
+          res.diskReadBytes + 4_000,
+          res.writeBytes + 4_000,
+        )
+        .setResourceFee(baseResourceFee + 150_000n)
+        .build();
+
+      const submitAcct = await this.server.getAccount(signer.address);
+      const totalFee = (baseResourceFee + 300_000n).toString();
+      const onChainTx = new TransactionBuilder(submitAcct, {
+        fee: totalFee,
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(targetOp)
+        .setSorobanData(bumpedData)
+        .setTimeout(120)
+        .build();
+
+      const signed = signer.sign(onChainTx);
+      return this.sendAndPollTransaction(signed, opts.pollAttempts ?? 45);
+    });
   }
 
   async ensureTrustline(
