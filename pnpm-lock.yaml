@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@redline/core':
+        specifier: workspace:*
+        version: link:packages/core
       '@stellar/stellar-sdk':
         specifier: 17.4.0
         version: 17.4.0(debug@4.4.3)

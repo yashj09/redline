@@ -10,6 +10,7 @@
     "cli": "pnpm --filter @redline/cli start"
   },
   "dependencies": {
+    "@redline/core": "workspace:*",
     "@stellar/stellar-sdk": "17.4.0"
   },
   "devDependencies": {
