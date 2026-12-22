@@ -1,3 +1,4 @@
+import { STRATEGIES } from "./strategies/index.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -222,5 +223,30 @@ describe("runner replay determinism and decision log", () => {
     expect(blocked?.outcome.kind).toBe("skipped");
     const succeeded = sink.records.find((d) => d.intent.kind === "open" && d.outcome.kind === "simulated");
     expect(succeeded).toBeDefined();
+  });
+});
+
+describe("strategy replays", () => {
+  it.each([
+    ["breakout", 7, 197_091_201n, ["short", "long", "short", "short", "long", "long", "short"]],
+    ["carry", 2, 198_539_673n, ["short", "long"]],
+    ["basis", 4, 198_846_516n, ["short", "short", "short", "long"]],
+  ] as const)("pins %s decisions and equity", async (kind, trades, finalEquity, sides) => {
+    async function replay() {
+      const sink = new InMemoryDecisionSink();
+      const summary = await new Runner({
+        runMode: "replay", mandate: makeReplayMandate(), venue: VENUE,
+        strategy: STRATEGIES[kind].create(MARKET), decisionSink: sink,
+        initialSimulatedBalance: parseTokenAmount(200_000_000n),
+      }).run();
+      return { summary, decisions: sink.records };
+    }
+    const first = await replay();
+    expect(await replay()).toEqual(first);
+    expect(first.summary).toMatchObject({
+      ticksProcessed: 350, decisionsLogged: 350, opens: trades, closes: trades, finalEquity,
+    });
+    expect(first.decisions.flatMap(d => d.intent.kind === "open" ? [d.intent.side] : [])).toEqual(sides);
+    expect(first.decisions.filter(d => d.intent.kind === "hold")).toHaveLength(350 - trades * 2);
   });
 });

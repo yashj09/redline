@@ -53,6 +53,8 @@ export function candlesToTicks(
     return {
       feedId,
       price,
+      high: decimalToPrice18(c.high),
+      low: decimalToPrice18(c.low),
       bid,
       ask,
       observedAt: parseUnixSeconds(c.time),

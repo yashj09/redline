@@ -180,6 +180,8 @@ export interface Mandate {
 
 export type PriceSourceKind = "live" | "scenario" | "replay" | "mainnet";
 export interface PriceTick {
+  readonly high?: Price18;
+  readonly low?: Price18;
   readonly feedId: FeedId;
   readonly price: Price18;
   readonly bid: Price18;

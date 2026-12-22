@@ -1,61 +1,8 @@
 import { describe, expect, it } from "vitest";
-import {
-  parseBps,
-  parseContractId,
-  parseFeedId,
-  parseLedgerSeq,
-  parseTokenAmount,
-  parseUnixSeconds,
-  type Limits,
-  type Mode,
-  type Observation,
-  type PositionView,
-  type Venue,
-} from "../domain.js";
+import { parseTokenAmount, parseUnixSeconds, type PositionView } from "../domain.js";
 import { decimalToPrice18 } from "../prices/decimal.js";
 import { createTrendStrategy } from "./trend.js";
-
-const MARKET = parseContractId("CAJ3A5JMM223OKDKEHWCKX43JHNPEMMWW5UHYIKZOW4SYEPWP5LKH5XP");
-const FEED = parseFeedId("000358cb12b1f5bbeca8b5b4666025a40b15520af1f82516ee2fb9a335055e9a");
-const VENUE: Extract<Venue, { kind: "perp" }> = {
-  kind: "perp",
-  market: MARKET,
-  feedId: FEED,
-  symbol: "XLM-USD",
-};
-
-const LIMITS: Limits = {
-  venues: [VENUE],
-  maxOrderNotional: parseTokenAmount(200_000_000n),
-  maxPositionNotional: parseTokenAmount(400_000_000n),
-  maxLeverageBps: parseBps(50_000),
-  expiresAtLedger: parseLedgerSeq(50_000),
-  heartbeatLedgers: 60,
-  unwindBounty: parseTokenAmount(1_000_000n),
-  loss: {
-    maxDailyLoss: parseTokenAmount(50_000_000n),
-    maxDrawdownBps: parseBps(1_000),
-  },
-};
-
-function obs(priceStr: string, sec: number, positions: readonly PositionView[] = [], mode: Mode = "Normal"): Observation {
-  const price = decimalToPrice18(priceStr);
-  return {
-    spot: null,
-    perp: null,
-    tick: {
-      feedId: FEED,
-      price,
-      bid: price,
-      ask: price,
-      observedAt: parseUnixSeconds(sec),
-      source: "replay",
-    },
-    positions,
-    equity: parseTokenAmount(200_000_000n),
-    mode,
-  };
-}
+import { MARKET, LIMITS, VENUE, obs } from "./fixtures.test-utils.js";
 
 describe("trend-follower strategy", () => {
   it("opens on bullish EMA crossover, respects notional lock, and closes on reversal", () => {
