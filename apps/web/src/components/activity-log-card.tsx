@@ -96,6 +96,7 @@ export function ActivityLogCard({ decisions, txs }: ActivityLogCardProps) {
                       <TableCell>
                         <div className="flex flex-col gap-0.5">
                           <span className="font-mono text-xs font-medium">{d.intentSummary}</span>
+                          {d.markProxy && <Badge variant="outline">Mark proxy · {d.markProxy}</Badge>}
                           {d.scenario && (
                             <Badge variant="outline">scenario:{d.scenario}</Badge>
                           )}

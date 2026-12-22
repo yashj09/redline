@@ -1,3 +1,4 @@
+import { StrategyPicker } from "@/components/strategy-picker";
 import {
   PlayIcon,
   ShieldAlertIcon,
@@ -39,9 +40,12 @@ import {
   type Mode,
   type StrategyHealth,
   type StrategyRow,
+  type StrategyOption,
 } from "@/lib/wire";
 
 interface StrategyTableCardProps {
+  readonly options: readonly StrategyOption[];
+  readonly onStrategyChange: (id: ContractId, kind: string) => Promise<void>;
   readonly strategies: readonly StrategyRow[];
   readonly selectedMandateId: ContractId | null;
   readonly busy: boolean;
@@ -80,6 +84,8 @@ function healthBadgeVariant(health: StrategyHealth): "default" | "secondary" | "
 
 export function StrategyTableCard({
   strategies,
+  options,
+  onStrategyChange,
   selectedMandateId,
   busy,
   hasOwner,
@@ -114,6 +120,7 @@ export function StrategyTableCard({
             <TableHeader>
               <TableRow>
                 <TableHead>Mandate</TableHead>
+                <TableHead>Strategy</TableHead>
                 <TableHead>Mode</TableHead>
                 <TableHead>Lifecycle</TableHead>
                 <TableHead>Equity / PnL</TableHead>
@@ -145,9 +152,21 @@ export function StrategyTableCard({
                           {shortAddress(row.mandateId)}
                         </span>
                         <span className="text-xs text-muted-foreground">
-                          {row.strategy} · {row.runMode}
+                          {row.runMode}
                         </span>
                       </div>
+                    </TableCell>
+                    <TableCell onClick={event => event.stopPropagation()}>
+                      {!row.agentRunning && !row.position && isActive ? (
+                        <StrategyPicker
+                          id={`strategy-${row.mandateId}`}
+                          label={`Strategy for ${shortAddress(row.mandateId)}`}
+                          options={options}
+                          value={row.strategyKind}
+                          onChange={kind => void onStrategyChange(row.mandateId, kind)}
+                          disabled={busy}
+                        />
+                      ) : options.find(option => option.id === row.strategyKind)?.name ?? row.strategy}
                     </TableCell>
                     <TableCell>
                       <Badge variant={modeBadgeVariant(row.mode)}>{row.mode}</Badge>

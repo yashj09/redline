@@ -5,6 +5,7 @@ import {
   parseContractId,
   parseDecisionView,
   parseTxRecord,
+  parseStrategyOption,
   parseUnwindResult,
   type ConsoleMeta,
   type ConsoleState,
@@ -87,7 +88,7 @@ export interface LimitsPayload {
 }
 
 export type OwnerActionPayload =
-  | { readonly kind: "deploy"; readonly strategy: string; readonly limits: LimitsPayload }
+  | { readonly kind: "deploy"; readonly strategyKind: string; readonly limits: LimitsPayload }
   | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: string }
   | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
   | { readonly kind: "kill"; readonly mandateId: ContractId };
@@ -187,4 +188,15 @@ export async function unwindAsStrangerApi(mandateId: ContractId): Promise<Unwind
     body: JSON.stringify({ mandateId }),
   });
   return parseUnwindResult(raw);
+}
+
+export async function fetchStrategies() {
+  return (await requestJson<unknown[]>("/api/strategies")).map(parseStrategyOption);
+}
+
+export async function setStrategyApi(mandateId: ContractId, strategyKind: string) {
+  const result = await requestJson<{ state: unknown }>("/api/agent/strategy", {
+    method: "POST", body: JSON.stringify({ mandateId, strategyKind }),
+  });
+  return parseConsoleState(result.state);
 }

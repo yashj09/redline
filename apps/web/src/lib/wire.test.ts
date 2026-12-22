@@ -6,6 +6,7 @@ import {
   parseConsoleState,
   parseDecisionView,
   parsePrice18,
+  parseStrategyOption,
   parseTokenAmount,
   parseUnwindResult,
   parseUsdcInputToTokenAmount,
@@ -73,6 +74,7 @@ describe("web wire parse module", () => {
     expect(parsed.strategies).toHaveLength(1);
 
     const row = parsed.strategies[0]!;
+    expect(row.strategyKind).toBe("trend");
     expect(row.equity).toBe(201_500_000n);
     expect(row.pnl).toBe(1_500_000n);
     expect(row.position?.notional).toBe(100_000_000n);
@@ -164,4 +166,10 @@ it("parses shadow hypothetical prices and proxy provenance", () => {
     intent: { kind: "hold" }, verdict: { kind: "allowed" }, outcome: { kind: "shadow", hypotheticalFill: "125" },
   });
   expect(decision).toMatchObject({ markProxy: "coinbase", outcomeKind: "shadow", hypotheticalFill: 125n });
+});
+
+it("uses registry names and validates the data requirements for strategy badges", () => {
+  const option = { id: "carry", name: "Funding Carry", description: "Collect funding.", needs: { spot: false, perp: true } };
+  expect(parseStrategyOption(option)).toEqual(option);
+  expect(() => parseStrategyOption({ ...option, needs: { perp: "false" } })).toThrow("Invalid strategy metadata");
 });

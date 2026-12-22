@@ -25,6 +25,8 @@ import {
   fetchConsoleMeta,
   fetchConsoleState,
   fetchDecisions,
+  fetchStrategies,
+  setStrategyApi,
   forceOpenApi,
   setHeartbeatApi,
   setScenarioApi,
@@ -51,6 +53,7 @@ import {
   type DecisionView,
   type Mode,
   type TxRecord,
+  type StrategyOption,
   type UnwindResult,
 } from "@/lib/wire";
 
@@ -58,6 +61,7 @@ const MAX_CHART_POINTS = 120;
 
 export function App() {
   const [state, setState] = useState<ConsoleState | null>(null);
+  const [options, setOptions] = useState<StrategyOption[]>([]);
   const [meta, setMeta] = useState<ConsoleMeta | null>(null);
   const [decisions, setDecisions] = useState<DecisionView[]>([]);
   const [chartPoints, setChartPoints] = useState<ChartPoint[]>([]);
@@ -98,11 +102,12 @@ export function App() {
   useEffect(() => {
     let active = true;
 
-    void Promise.all([fetchConsoleState(), fetchConsoleMeta()])
-      .then(([initialState, initialMeta]) => {
+    void Promise.all([fetchConsoleState(), fetchConsoleMeta(), fetchStrategies()])
+      .then(([initialState, initialMeta, strategies]) => {
         if (!active) return;
         setState(initialState);
         setMeta(initialMeta);
+        setOptions(strategies);
         const firstId = initialState.strategies[0]?.mandateId ?? null;
         if (firstId) {
           setSelectedMandateId((prev) => prev ?? firstId);
@@ -243,12 +248,12 @@ export function App() {
       setState(next);
     });
 
-  const handleDeploy = (limits: LimitsPayload, depositStroops: string | null) =>
+  const handleDeploy = (limits: LimitsPayload, depositStroops: string | null, strategyKind: string) =>
     runAction("deploy", async () => {
       const ownerAddr = state?.owner?.address;
       if (!ownerAddr) throw new Error("Connect an owner or create a demo owner first.");
       const deployed = await submitOwnerAction(
-        { kind: "deploy", strategy: "trend-follower", limits },
+        { kind: "deploy", strategyKind, limits },
         ownerAddr,
       );
       if (deployed.tx.status !== "SUCCESS" || !deployed.mandateId) {
@@ -480,11 +485,16 @@ export function App() {
               meta={meta}
               hasOwner={Boolean(state.owner)}
               busy={isBusy}
+              options={options}
               onDeploy={handleDeploy}
             />
 
             <StrategyTableCard
               strategies={state.strategies}
+              options={options}
+              onStrategyChange={(id, kind) => runAction("strategy", async () => {
+                setState(await setStrategyApi(id, kind));
+              })}
               selectedMandateId={selectedStrategy?.mandateId ?? null}
               busy={isBusy}
               hasOwner={Boolean(state.owner)}

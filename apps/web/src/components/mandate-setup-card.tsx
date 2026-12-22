@@ -1,3 +1,4 @@
+import { StrategyPicker } from "@/components/strategy-picker";
 import { useState } from "react";
 import { ShieldPlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,13 +25,14 @@ import {
 } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import type { LimitsPayload } from "@/lib/api";
-import { parseUsdcInputToTokenAmount, shortAddress, type ConsoleMeta } from "@/lib/wire";
+import { parseUsdcInputToTokenAmount, shortAddress, type ConsoleMeta, type StrategyOption } from "@/lib/wire";
 
 interface MandateSetupCardProps {
   readonly meta: ConsoleMeta | null;
   readonly hasOwner: boolean;
   readonly busy: boolean;
-  readonly onDeploy: (limits: LimitsPayload, depositStroops: string | null) => Promise<void>;
+  readonly options: readonly StrategyOption[];
+  readonly onDeploy: (limits: LimitsPayload, depositStroops: string | null, strategyKind: string) => Promise<void>;
 }
 
 interface FormValues {
@@ -134,8 +136,11 @@ export function MandateSetupCard({
   meta,
   hasOwner,
   busy,
+  options,
   onDeploy,
 }: MandateSetupCardProps) {
+  const [strategyKind, setStrategyKind] = useState("trend");
+  const selected = options.find(option => option.id === strategyKind);
   const [values, setValues] = useState<FormValues>(DEFAULT_FORM);
   const [errors, setErrors] = useState<FormErrors>({});
 
@@ -150,7 +155,7 @@ export function MandateSetupCard({
     const result = validateForm(values);
     setErrors(result.errors);
     if (!result.limits) return;
-    await onDeploy(result.limits, includeDeposit ? (result.depositStroops ?? null) : null);
+    await onDeploy(result.limits, includeDeposit ? (result.depositStroops ?? null) : null, strategyKind);
   };
 
   return (
@@ -164,6 +169,18 @@ export function MandateSetupCard({
       </CardHeader>
       <CardContent>
         <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Field className="col-span-full" data-disabled={busy}>
+            <FieldLabel htmlFor="mandate-strategy">Strategy</FieldLabel>
+            <StrategyPicker
+              id="mandate-strategy"
+              label="Strategy"
+              options={options}
+              value={strategyKind}
+              onChange={setStrategyKind}
+              disabled={busy}
+            />
+            <FieldDescription>{selected?.description}</FieldDescription>
+          </Field>
           <Field data-invalid={Boolean(errors.depositUsdc)}>
             <FieldLabel htmlFor="mandate-deposit">Initial Deposit</FieldLabel>
             <InputGroup>
@@ -335,14 +352,14 @@ export function MandateSetupCard({
           <Button
             type="button"
             variant="outline"
-            disabled={!hasOwner || busy}
+            disabled={!hasOwner || busy || !selected}
             onClick={() => void handleSubmit(false)}
           >
             Deploy Mandate Only
           </Button>
           <Button
             type="button"
-            disabled={!hasOwner || busy}
+            disabled={!hasOwner || busy || !selected}
             onClick={() => void handleSubmit(true)}
           >
             {busy ? (

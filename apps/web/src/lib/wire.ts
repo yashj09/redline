@@ -36,7 +36,28 @@ export interface PositionRow {
   readonly unlocksAt: UnixSeconds;
 }
 
+export interface StrategyOption {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly needs: { readonly spot: boolean; readonly perp: boolean };
+}
+
+export function parseStrategyOption(raw: unknown): StrategyOption {
+  const obj = asRecord(raw, "StrategyOption");
+  const needs = asRecord(obj.needs, "StrategyOption.needs");
+  if (typeof obj.name !== "string" || typeof obj.description !== "string" ||
+      typeof needs.spot !== "boolean" || typeof needs.perp !== "boolean") {
+    throw new TypeError("Invalid strategy metadata");
+  }
+  return {
+    id: parseStrategyId(obj.id), name: obj.name, description: obj.description,
+    needs: { spot: needs.spot, perp: needs.perp },
+  };
+}
+
 export interface StrategyRow {
+  readonly strategyKind: string;
   readonly mandateId: ContractId;
   readonly strategy: StrategyId;
   readonly runMode: RunMode;
@@ -294,6 +315,7 @@ function parseStrategyRow(raw: unknown): StrategyRow {
   return {
     mandateId: parseContractId(obj.mandateId),
     strategy: parseStrategyId(obj.strategy),
+    strategyKind: parseStrategyId(obj.strategyKind ?? "trend"),
     runMode: parseRunMode(obj.runMode),
     mode: parseMode(obj.mode),
     lifecycle: parseLifecycle(obj.lifecycle),
