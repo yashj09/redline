@@ -68,3 +68,16 @@ it("distinguishes unknown borrowing from zero and respects locks when the payer 
   expect(exit.intent).toMatchObject({ kind: "reduce", side: "long" });
   expect(exit.rationale).toContain("flipped");
 });
+
+it("closes a paid position once its side starts paying borrowing, but never opens into it", () => {
+  const strategy = createCarryStrategy({ market: MARKET });
+  const short = { ...pos, side: "short" as const };
+  const crowded = { ...perp, market: MARKET, tokens: { long: perp.tokens.short, short: perp.tokens.long } };
+  const decide = (at: number, positions: (typeof short)[]) =>
+    strategy.decide(null, { ...obs("1", at, positions), perp: crowded }, LIMITS);
+  expect(decide(now, []).intent.kind).toBe("hold");
+  expect(decide(now, [short]).rationale).toContain("locked");
+  const exit = decide(now + 1, [short]);
+  expect(exit.intent).toMatchObject({ kind: "reduce", side: "short", notional: "all" });
+  expect(exit.rationale).toContain("borrowing");
+});

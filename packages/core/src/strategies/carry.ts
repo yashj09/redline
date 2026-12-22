@@ -58,7 +58,10 @@ export function createCarryStrategy(options: Partial<CarryConfig> & Pick<OrderCo
       if (tick.observedAt - perp.observedAt > config.maxAgeSeconds) return hold("stale perp snapshot");
       if (!quote || quote.funding === null) return hold("unknown funding direction or empty receiver OI");
       if (pos && quote.funding < 0n) return close(pos, "funding flipped");
-      if (quote.net === null) return hold("borrowing unknown at this utilization");
+      if (quote.net === null) {
+        const reason = "borrowing unknown at this utilization";
+        return pos ? close(pos, reason) : hold(reason);
+      }
       const netApr = aprBps(quote.net);
       if (pos) {
         return netApr < config.exitAprBps ? close(pos, "low net carry") : hold("receiving carry, borrow=0");
