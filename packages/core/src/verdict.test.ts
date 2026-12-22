@@ -60,6 +60,8 @@ function makeMandate(mode: Mode = "Normal"): Mandate {
 
 function makeObs(mode: Mode, positions: readonly PositionView[] = [], observedAt = 1050): Observation {
   return {
+    spot: null,
+    perp: null,
     tick: {
       feedId: FEED,
       price: decimalToPrice18("0.1200"),

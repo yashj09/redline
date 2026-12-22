@@ -52,6 +52,8 @@ function makeObs(opts: {
   positions?: readonly PositionView[];
 }): Observation {
   return {
+    spot: null,
+    perp: null,
     tick: {
       feedId: FEED,
       price: decimalToPrice18("0.1200"),

@@ -244,7 +244,7 @@ describe("live price source when every upstream fails", () => {
     expect(seen[1]).toEqual(seen[0]);
     const risk = evaluateRisk(
       null,
-      { tick: seen[1]!, positions: [], equity: parseTokenAmount(200_000_000n), mode: "Normal" },
+      { spot: null, perp: null, tick: seen[1]!, positions: [], equity: parseTokenAmount(200_000_000n), mode: "Normal" },
       replayLimits(),
       parseUnixSeconds(firstAt + 120),
     );

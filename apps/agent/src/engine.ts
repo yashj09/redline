@@ -1353,6 +1353,8 @@ export class AgentEngine {
       strategy: entry.config.strategy,
       runMode: this.runMode,
       observation: {
+        spot: null,
+        perp: null,
         tick,
         positions: entry.positions,
         equity: computeEquity(entry.idleBalance, entry.positions, tick),

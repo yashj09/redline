@@ -481,6 +481,8 @@ export class Runner<S> {
     }
     let equity = computeEquity(snapshot.idleBalance, positions, tick);
     let obs: Observation = {
+      spot: null,
+      perp: null,
       tick,
       positions,
       equity,

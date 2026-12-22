@@ -50,6 +50,8 @@ describe("CLI arg parsing and output formatting", () => {
       strategy: parseStrategyId("trend-follower"),
       runMode: "live",
       observation: {
+        spot: null,
+        perp: null,
         tick: {
           feedId: FEED,
           price: decimalToPrice18("0.1200"),

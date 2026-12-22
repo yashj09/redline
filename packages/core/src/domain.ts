@@ -209,7 +209,46 @@ export type Intent =
   | { readonly kind: "reduce"; readonly market: ContractId; readonly side: Side; readonly notional: TokenAmount | "all" }
   | { readonly kind: "set-mode"; readonly to: Mode };
 
-export interface Observation {
+export type Rate18 = Brand<bigint, "Rate18">;
+export function parseRate18(raw: bigint | string | number): Rate18 {
+  return BigInt(parseRatio18(raw)) as Rate18;
+}
+
+export interface SidePair<T> {
+  readonly long: T;
+  readonly short: T;
+}
+
+export interface SpotQuote {
+  readonly venue: "sdex" | "aquarius";
+  readonly bid: Price18;
+  readonly ask: Price18;
+  readonly observedAt: UnixSeconds;
+}
+
+export interface PerpMarketSnapshot {
+  readonly market: ContractId;
+  readonly network: "testnet" | "mainnet";
+  readonly observedAt: UnixSeconds;
+  readonly accruedAt: UnixSeconds;
+  readonly fundingRate: Rate18;
+  readonly fundingMin: Rate18;
+  readonly notional: SidePair<TokenAmount>;
+  readonly tokens: SidePair<bigint>;
+  readonly borrowRate: Rate18;
+  readonly increasedBorrowRate: Rate18;
+}
+
+export interface MarketContext {
+  readonly spot: SpotQuote | null;
+  readonly perp: PerpMarketSnapshot | null;
+}
+
+export interface MarketContextSource {
+  latest(tick: PriceTick): Promise<MarketContext>;
+}
+
+export interface Observation extends MarketContext {
   readonly tick: PriceTick;
   readonly positions: readonly PositionView[];
   readonly equity: TokenAmount;

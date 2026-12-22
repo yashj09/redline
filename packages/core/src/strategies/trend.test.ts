@@ -41,6 +41,8 @@ const LIMITS: Limits = {
 function obs(priceStr: string, sec: number, positions: readonly PositionView[] = [], mode: Mode = "Normal"): Observation {
   const price = decimalToPrice18(priceStr);
   return {
+    spot: null,
+    perp: null,
     tick: {
       feedId: FEED,
       price,
