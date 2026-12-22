@@ -1,3 +1,4 @@
+import { assertTestnet } from "../packages/core/src/stellar.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -173,6 +174,7 @@ async function sendAndCheck(signer: Signer, label: string, op: xdr.Operation, cl
     prepared = rpc.assembleTransaction(built, sim).build() as Transaction;
   }
   const signed = signer.sign(prepared);
+  assertTestnet(signed.networkPassphrase);
   const sent = await server.sendTransaction(signed);
   if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
     throw new Error(`${label} sendTransaction=${sent.status}: ${JSON.stringify(sent.errorResult?.result.type)}`);

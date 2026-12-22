@@ -12,3 +12,4 @@ export * from "./strategies/index.js";
 export * from "./decision-log.js";
 export * from "./heartbeat.js";
 export * from "./runner.js";
+export * from "./mainnet.js";

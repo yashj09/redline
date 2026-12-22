@@ -244,6 +244,10 @@ export interface StellarClientOptions {
   readonly networkPassphrase?: string;
 }
 
+export function assertTestnet(passphrase: string): void {
+  if (passphrase !== Networks.TESTNET) throw new Error("Submission is restricted to testnet");
+}
+
 export class StellarClient {
   readonly rpcUrl: string;
   readonly networkPassphrase: string;
@@ -347,6 +351,7 @@ export class StellarClient {
     op: xdr.Operation,
     opts: { classic?: boolean; pollAttempts?: number; fee?: string; timeoutSec?: number } = {},
   ): Promise<TxSubmissionResult> {
+    assertTestnet(this.networkPassphrase);
     // Serialize per-account submissions so independent heartbeat and trading loops never race on sequence numbers.
     return this.withSignerLock(signer.address, () => this.submitOperationUnlocked(signer, op, opts));
   }
@@ -386,6 +391,8 @@ export class StellarClient {
     signed: Transaction,
     pollAttempts = 45,
   ): Promise<TxSubmissionResult> {
+    assertTestnet(this.networkPassphrase);
+    assertTestnet(signed.networkPassphrase);
     const sent = await this.server.sendTransaction(signed);
     const txHash = parseTxHash(sent.hash);
     if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
@@ -458,6 +465,7 @@ export class StellarClient {
     signedXdr: string,
     opts: { pollAttempts?: number } = {},
   ): Promise<TxSubmissionResult> {
+    assertTestnet(this.networkPassphrase);
     const parsed = TransactionBuilder.fromXDR(signedXdr, this.networkPassphrase) as Transaction;
     const source = parseAccountId(parsed.source);
     return this.withSignerLock(source, () =>
@@ -475,6 +483,7 @@ export class StellarClient {
       readonly pollAttempts?: number;
     },
   ): Promise<TxSubmissionResult> {
+    assertTestnet(this.networkPassphrase);
     return this.withSignerLock(signer.address, async () => {
       const invokeArgs = new xdr.InvokeContractArgs({
         contractAddress: new SdkAddress(opts.contractId).toScAddress(),

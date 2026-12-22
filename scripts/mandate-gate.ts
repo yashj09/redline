@@ -1,3 +1,4 @@
+import { assertTestnet } from "../packages/core/src/stellar.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -246,6 +247,7 @@ async function sendSuccessTx(
   }
 
   const signed = signer.sign(prepared);
+  assertTestnet(signed.networkPassphrase);
   const sent = await server.sendTransaction(signed);
   if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
     throw new Error(`${label} sendTransaction=${sent.status}: ${JSON.stringify(sent.errorResult)}`);
@@ -346,6 +348,7 @@ async function sendExpectedFailureTx(
     .build();
 
   const signed = signer.sign(onChainFailTx);
+  assertTestnet(signed.networkPassphrase);
   const sent = await server.sendTransaction(signed);
   if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
     throw new Error(`${label} sendTransaction=${sent.status}: ${JSON.stringify(sent.errorResult)}`);

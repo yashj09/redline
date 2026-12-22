@@ -18,6 +18,7 @@ import {
   computeEquity,
   computePriceBound,
   createEphemeralSigner,
+  assertTestnet,
   createTrendStrategy,
   defaultDecisionsPath,
   defaultHeartbeatsPath,
@@ -953,6 +954,7 @@ export class AgentEngine {
       this.pendingWalletActions.delete(pendingActionId);
     }
 
+    assertTestnet(this.stellar.networkPassphrase);
     const res = await this.stellar.submitSignedXdr(signedXdr);
     const tx: TxRecord = {
       at: nowUnix(),
