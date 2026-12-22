@@ -227,6 +227,7 @@ export interface SpotQuote {
 }
 
 export interface PerpMarketSnapshot {
+  readonly synthetic?: true;
   readonly market: ContractId;
   readonly network: "testnet" | "mainnet";
   readonly observedAt: UnixSeconds;

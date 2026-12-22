@@ -1,0 +1,14 @@
+{
+  "synthetic": true,
+  "description": "Synthetic step path, not historical Zenex data. Seeded from the Dec 22 mainnet XLM-USD snapshot (accrued_at 1797941113), mapped to the replay venue. Each virtual minute samples the latest step, with a fresh simulated accrual. The rate decays through its floor, reverses as OI rotates, then decays again. Rates are per second scaled by 1e18, balances by 1e7.",
+  "funding_min": "317097920",
+  "borrow_rate": "15854895992",
+  "increased_borrow_rate": "15854895992",
+  "steps": [
+    { "time": 1797746760, "funding_rate": "6373921868", "notional": { "long": "63375535660", "short": "28704062865" }, "tokens": { "long": "558581385107", "short": "227914160646" } },
+    { "time": 1797750360, "funding_rate": "2400000000", "notional": { "long": "55000000000", "short": "35000000000" }, "tokens": { "long": "465000000000", "short": "296000000000" } },
+    { "time": 1797753960, "funding_rate": "100000000", "notional": { "long": "47000000000", "short": "43000000000" }, "tokens": { "long": "398000000000", "short": "364000000000" } },
+    { "time": 1797757560, "funding_rate": "-3500000000", "notional": { "long": "31000000000", "short": "59000000000" }, "tokens": { "long": "262000000000", "short": "500000000000" } },
+    { "time": 1797764760, "funding_rate": "-200000000", "notional": { "long": "43000000000", "short": "47000000000" }, "tokens": { "long": "364000000000", "short": "398000000000" } }
+  ]
+}

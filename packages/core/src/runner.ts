@@ -1,3 +1,4 @@
+import { MARKET_CONTEXT_SOURCES } from "./market-context.js";
 import {
   RUN_MODES,
   parseUnixSeconds,
@@ -6,6 +7,7 @@ import {
   type Intent,
   type LedgerSeq,
   type Mandate,
+  type MarketContextSource,
   type Observation,
   type Outcome,
   type PriceSource,
@@ -224,6 +226,8 @@ export interface RunnerOptions<S> {
   readonly initialRiskState?: RiskState | null;
   readonly staleAfterSeconds?: number;
   readonly priceSource?: PriceSource;
+  readonly contextSource?: MarketContextSource;
+  readonly fetchFn?: typeof fetch;
   readonly priceSourceOptions?: CreatePriceSourceOptions;
   readonly venueAdapter?: VenueAdapter;
   readonly heartbeatController?: HeartbeatController;
@@ -258,6 +262,7 @@ export class Runner<S> {
   private readonly priceSourceKind: PriceSourceKind;
   private readonly priceSource: PriceSource;
   private readonly adapter: VenueAdapter;
+  private readonly contextSource: MarketContextSource;
   private readonly clock: RunnerClock;
   private readonly stateSource: MandateStateSource;
   private readonly heartbeat: HeartbeatController;
@@ -285,6 +290,9 @@ export class Runner<S> {
     this.continueOnTransientError =
       options.continueOnTransientError ?? options.runMode !== "replay";
 
+    this.contextSource = options.contextSource ?? MARKET_CONTEXT_SOURCES[options.runMode]({
+      market: options.venue.market, fetchFn: options.fetchFn, onError: options.onError,
+    });
     this.priceSource =
       options.priceSource ??
       createPriceSource(this.priceSourceKind, {
@@ -292,6 +300,7 @@ export class Runner<S> {
         scenario: options.scenario,
         fixturePath: options.fixturePath,
         ...options.priceSourceOptions,
+        live: { fetchFn: options.fetchFn, onError: options.onError, ...options.priceSourceOptions?.live },
       });
 
     const handleSignedReport = (record: SignedReportRecord) => {
@@ -481,8 +490,7 @@ export class Runner<S> {
     }
     let equity = computeEquity(snapshot.idleBalance, positions, tick);
     let obs: Observation = {
-      spot: null,
-      perp: null,
+      ...await this.contextSource.latest(tick),
       tick,
       positions,
       equity,

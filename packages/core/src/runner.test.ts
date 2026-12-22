@@ -190,6 +190,7 @@ describe("runner replay determinism and decision log", () => {
 
     const runner = new Runner({
       runMode: "paper",
+      contextSource: { latest: async () => ({ spot: null, perp: null }) },
       mandate: makeReplayMandate(),
       venue: VENUE,
       strategy: createTrendStrategy({ market: MARKET, warmupTicks: 1, entryThresholdBps: 5 }),
