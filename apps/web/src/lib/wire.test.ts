@@ -163,7 +163,7 @@ it("parses shadow hypothetical prices and proxy provenance", () => {
   const decision = parseDecisionView({
     id: "s", at: 1, runMode: "shadow",
     observation: { mode: "Normal", equity: "100", tick: { source: "mainnet", markProxy: "coinbase", price: "125" } },
-    intent: { kind: "hold" }, verdict: { kind: "allowed" }, outcome: { kind: "shadow", hypotheticalFill: "125" },
+    intent: { kind: "open", side: "short", notional: "100", margin: "30" }, verdict: { kind: "allowed" }, outcome: { kind: "shadow", hypotheticalFill: "125" },
   });
   expect(decision).toMatchObject({ markProxy: "coinbase", outcomeKind: "shadow", hypotheticalFill: 125n });
 });

@@ -67,7 +67,7 @@ function online(network: PerpMarketSnapshot["network"], { market, fetchFn = fetc
 
 function replay({ market }: ContextOptions): MarketContextSource {
   const { buckets, endTime } = JSON.parse(readFileSync(new URL("../fixtures/xlm-sdex-1m.json", import.meta.url), "utf8")) as {
-    buckets: { time: number; close: string }[]; endTime: string;
+    buckets: { time: number; avg: string }[]; endTime: string;
   };
   const path = JSON.parse(readFileSync(new URL("../fixtures/zenex-perp-path.json", import.meta.url), "utf8")) as
     Config & { steps: (Omit<MarketData, "accrued_at"> & { time: number })[] };
@@ -78,7 +78,7 @@ function replay({ market }: ContextOptions): MarketContextSource {
     async latest({ observedAt }) {
       const bucket = quotes.find(row => row.time <= observedAt);
       const step = steps.find(row => row.time <= observedAt);
-      const mid = bucket && decimalToPrice18(bucket.close);
+      const mid = bucket && decimalToPrice18(bucket.avg);
       const at = parseUnixSeconds(Math.min(end, observedAt));
       return {
         spot: bucket && mid ? { venue: "sdex", bid: mid, ask: mid, observedAt: parseUnixSeconds(bucket.time) } : null,

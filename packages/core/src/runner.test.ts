@@ -1,5 +1,6 @@
 import { nativeToScVal } from "@stellar/stellar-sdk";
 import { MAINNET_MARKET } from "./mainnet.js";
+import { MARKET_CONTEXT_SOURCES } from "./market-context.js";
 import { STRATEGIES } from "./strategies/index.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,8 @@ import {
   parseContractId,
   parseFeedId,
   parseLedgerSeq,
+  parsePrice18,
+  type MarketContextSource,
   parseStrategyId,
   parseTokenAmount,
   parseUnixSeconds,
@@ -232,7 +235,7 @@ describe("strategy replays", () => {
   it.each([
     ["breakout", 7, 197_091_201n, ["short", "long", "short", "short", "long", "long", "short"]],
     ["carry", 2, 198_539_673n, ["short", "long"]],
-    ["basis", 4, 198_846_516n, ["short", "short", "short", "long"]],
+    ["basis", 0, 200_000_000n, []],
   ] as const)("pins %s decisions and equity", async (kind, trades, finalEquity, sides) => {
     async function replay() {
       const sink = new InMemoryDecisionSink();
@@ -250,6 +253,41 @@ describe("strategy replays", () => {
     });
     expect(first.decisions.flatMap(d => d.intent.kind === "open" ? [d.intent.side] : [])).toEqual(sides);
     expect(first.decisions.filter(d => d.intent.kind === "hold")).toHaveLength(350 - trades * 2);
+  });
+
+  it("trades an injected SDEX dislocation both ways and exits when it converges", async () => {
+    const real = MARKET_CONTEXT_SOURCES.replay({ market: MARKET });
+    const shiftBps = (minute: number) =>
+      minute >= 100 && minute < 110 ? -60n : minute >= 200 && minute < 210 ? 60n : 0n;
+    let start: number | undefined;
+    const contextSource: MarketContextSource = {
+      async latest(tick) {
+        start ??= tick.observedAt;
+        const context = await real.latest(tick);
+        const shift = shiftBps((tick.observedAt - start) / 60);
+        const mid = context.spot && parsePrice18(context.spot.bid * (10_000n + shift) / 10_000n);
+        return { ...context, spot: context.spot && mid && { ...context.spot, bid: mid, ask: mid } };
+      },
+    };
+    async function replay() {
+      start = undefined;
+      const sink = new InMemoryDecisionSink();
+      await new Runner({
+        runMode: "replay", mandate: makeReplayMandate(), venue: VENUE, contextSource,
+        strategy: STRATEGIES.basis.create(MARKET), decisionSink: sink,
+        initialSimulatedBalance: parseTokenAmount(200_000_000n),
+      }).run();
+      return sink.records;
+    }
+    const first = await replay();
+    expect(await replay()).toEqual(first);
+    const trades = first.flatMap(d => d.intent.kind === "open" || d.intent.kind === "reduce"
+      ? [[d.intent.kind, d.intent.side, d.rationale.match(/rich|cheap|converged|reversed/)?.[0]]] : []);
+    expect(trades.map(([kind, side]) => [kind, side])).toEqual([
+      ["open", "short"], ["reduce", "short"], ["open", "long"], ["reduce", "long"],
+    ]);
+    expect(trades[0]![2]).toBe("rich");
+    expect(trades[2]![2]).toBe("cheap");
   });
 });
 
@@ -281,7 +319,7 @@ it("runs a keyless shadow round trip with only Coinbase and Horizon GETs and RPC
     await vi.advanceTimersByTimeAsync(62_000);
     expect(await run).toMatchObject({ opens: 1, closes: 1, heartbeats: [], roundTripComplete: true });
     expect(sink.records.map(d => d.intent.kind)).toEqual(["open", "reduce", "hold"]);
-    expect(sink.records.every(d => d.outcome.kind === "shadow")).toBe(true);
+    expect(sink.records.map(d => d.outcome.kind)).toEqual(["shadow", "shadow", "skipped"]);
     expect(sink.records[0]?.outcome).toMatchObject({ hypotheticalFill: sink.records[0]?.observation.tick.bid });
     expect(sink.records[1]?.outcome).toMatchObject({ hypotheticalFill: sink.records[1]?.observation.tick.ask });
     for (const { observation } of sink.records) {

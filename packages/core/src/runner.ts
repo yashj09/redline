@@ -417,10 +417,7 @@ export class Runner<S> {
       intent,
       rationale,
       verdict,
-      // Holds and blocks quote the reference mid without mutating the book or counting a fill.
-      outcome: this.options.runMode === "shadow" && outcome.kind === "skipped"
-        ? { kind: "shadow", hypotheticalFill: observation.tick.price }
-        : outcome,
+      outcome,
     };
     this.sink.append(decision);
     this.options.onDecision?.(decision);
