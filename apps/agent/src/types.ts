@@ -10,6 +10,7 @@ import type {
   RunMode,
   Side,
   StrategyId,
+  StrategyKind,
   TokenAmount,
   TxHash,
   UnixSeconds,
@@ -39,6 +40,7 @@ export type StrategyHealth = "ok" | "warning" | "critical" | "flat";
 export interface StrategyRow {
   readonly mandateId: ContractId;
   readonly strategy: StrategyId;
+  readonly strategyKind: StrategyKind;
   readonly runMode: RunMode;
   readonly mode: Mode;
   readonly lifecycle: Lifecycle;
@@ -90,7 +92,7 @@ export interface LimitsForm {
 }
 
 export type OwnerAction =
-  | { readonly kind: "deploy"; readonly limits: LimitsForm; readonly strategy: StrategyId }
+  | { readonly kind: "deploy"; readonly limits: LimitsForm; readonly strategyKind: StrategyKind }
   | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: TokenAmount }
   | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
   | { readonly kind: "kill"; readonly mandateId: ContractId };
@@ -107,6 +109,7 @@ export type OwnerActionResult =
 export interface MandateConfigRecord {
   readonly mandateId: ContractId;
   readonly strategy: StrategyId;
+  readonly strategyKind: StrategyKind;
   readonly runMode: RunMode;
   readonly lossLimits: LossLimits;
   readonly createdAt: UnixSeconds;

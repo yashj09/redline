@@ -12,6 +12,7 @@ import {
   parseBps,
   parseContractId,
   parseStrategyId,
+  parseStrategyKind,
   parseTokenAmount,
   parseTxHash,
   parseUnixSeconds,
@@ -65,6 +66,7 @@ export function saveMandateConfig(repoRoot: string, record: MandateConfigRecord)
 interface RawMandateConfig {
   mandateId: string;
   strategy: string;
+  strategyKind?: string;
   runMode: RunMode;
   lossLimits: { maxDailyLoss: string; maxDrawdownBps: number };
   createdAt: number;
@@ -78,6 +80,7 @@ export function loadMandateConfig(repoRoot: string, mandateId: ContractId): Mand
   return {
     mandateId: parseContractId(raw.mandateId),
     strategy: parseStrategyId(raw.strategy),
+    strategyKind: parseStrategyKind(raw.strategyKind ?? "trend"),
     runMode: raw.runMode,
     lossLimits: {
       maxDailyLoss: parseTokenAmount(raw.lossLimits.maxDailyLoss),
@@ -100,19 +103,8 @@ export function listStoredMandateConfigs(
     const configPath = resolve(baseDir, entry.name, "config.json");
     if (!existsSync(configPath)) continue;
     try {
-      const raw = JSON.parse(readFileSync(configPath, "utf8")) as RawMandateConfig;
-      if (raw.runMode !== runMode) continue;
-      results.push({
-        mandateId: parseContractId(raw.mandateId),
-        strategy: parseStrategyId(raw.strategy),
-        runMode: raw.runMode,
-        lossLimits: {
-          maxDailyLoss: parseTokenAmount(raw.lossLimits.maxDailyLoss),
-          maxDrawdownBps: parseBps(raw.lossLimits.maxDrawdownBps),
-        },
-        createdAt: parseUnixSeconds(raw.createdAt),
-        armedAtEquity: raw.armedAtEquity !== null ? parseTokenAmount(raw.armedAtEquity) : null,
-      });
+      const config = loadMandateConfig(repoRoot, parseContractId(entry.name));
+      if (config?.runMode === runMode) results.push(config);
     } catch {
       // Skip malformed local config directories.
     }

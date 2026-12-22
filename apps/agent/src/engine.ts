@@ -19,7 +19,7 @@ import {
   computePriceBound,
   createEphemeralSigner,
   assertTestnet,
-  createTrendStrategy,
+  STRATEGIES,
   defaultDecisionsPath,
   defaultHeartbeatsPath,
   defaultPerpVenueFromDeployment,
@@ -67,7 +67,7 @@ import {
   type RunMode,
   type SignedReportRecord,
   type Signer,
-  type StrategyId,
+  type StrategyKind,
   type TokenAmount,
   type TxHash,
   type UnixSeconds,
@@ -108,6 +108,8 @@ export type AgentEvent =
   | { readonly event: "tick"; readonly data: FeedView }
   | { readonly event: "decision"; readonly data: Decision }
   | { readonly event: "tx"; readonly data: TxRecord };
+
+export class StrategyConflict extends Error {}
 
 export interface AgentEngineOptions {
   readonly repoRoot: string;
@@ -585,6 +587,7 @@ export class AgentEngine {
       strategies.push({
         mandateId: entry.config.mandateId,
         strategy: entry.config.strategy,
+        strategyKind: entry.config.strategyKind,
         runMode: entry.config.runMode,
         mode,
         lifecycle,
@@ -736,12 +739,14 @@ export class AgentEngine {
 
   private async registerLiveMandate(
     mandateId: ContractId,
-    strategy: StrategyId,
+    strategyKind: StrategyKind,
     lossLimits: LossLimits,
   ): Promise<void> {
     const stellar = this.stellar!;
+    const strategy = STRATEGIES[strategyKind].create(this.venue.market).id;
     const config: MandateConfigRecord = {
       mandateId,
+      strategyKind,
       strategy,
       runMode: "live",
       lossLimits,
@@ -871,7 +876,7 @@ export class AgentEngine {
           label: "deploy Mandate",
           mandateId,
           onConfirmed: async () => {
-            await this.registerLiveMandate(mandateId, a.strategy, limits.loss);
+            await this.registerLiveMandate(mandateId, a.strategyKind, limits.loss);
           },
         };
       },
@@ -987,7 +992,8 @@ export class AgentEngine {
         const limits = this.buildLimitsFromForm(action.limits, this.currentLedger);
         const config: MandateConfigRecord = {
           mandateId,
-          strategy: action.strategy,
+          strategyKind: action.strategyKind,
+          strategy: STRATEGIES[action.strategyKind].create(this.venue.market).id,
           runMode: "paper",
           lossLimits: limits.loss,
           createdAt: nowUnix(),
@@ -1007,7 +1013,7 @@ export class AgentEngine {
           agent: this.agentAddress,
           token: parseContractId(this.deployment.token),
           router: parseContractId(this.deployment.contracts.router),
-          strategy: action.strategy,
+          strategy: config.strategy,
           limits,
           mode: "Stopped",
           lifecycle: "Active",
@@ -1111,6 +1117,29 @@ export class AgentEngine {
     return entry;
   }
 
+  async setStrategy(mandateId: ContractId, strategyKind: StrategyKind): Promise<void> {
+    const entry = this.requireMandate(mandateId);
+    if (entry.runner) throw new StrategyConflict("Stop the agent before changing strategy");
+    const positions = entry.simAdapter
+      ? await entry.simAdapter.positions(mandateId)
+      : await readZenexPositions(this.stellar!, this.venue, mandateId);
+    if (entry.runner || positions.length) {
+      throw new StrategyConflict("Changing strategy requires a stopped agent and no open positions");
+    }
+    const strategy = STRATEGIES[strategyKind].create(this.venue.market).id;
+    const config = { ...entry.config, strategy, strategyKind };
+    saveMandateConfig(this.repoRoot, config);
+    entry.config = config;
+    entry.mandate = { ...entry.mandate, strategy };
+    entry.positions = positions;
+    if (entry.client) {
+      entry.client = new MandateClient(this.stellar!, mandateId, {
+        perpMetadata: perpMetadataFromDeployment(this.deployment), strategy, loss: config.lossLimits,
+      });
+    }
+    this.emitState();
+  }
+
   async startAgent(mandateId: ContractId): Promise<void> {
     const entry = this.requireMandate(mandateId);
     if (entry.runner) return;
@@ -1145,7 +1174,7 @@ export class AgentEngine {
       runMode: this.runMode,
       mandate: entry.mandate,
       venue: this.venue,
-      strategy: createTrendStrategy({ market: this.venue.market }),
+      strategy: STRATEGIES[entry.config.strategyKind].create(this.venue.market),
       priceSource: this.priceSource,
       venueAdapter: entry.simAdapter,
       heartbeatController,

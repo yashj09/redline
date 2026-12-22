@@ -4,7 +4,6 @@ import {
   parseAccountId,
   parseBps,
   parseContractId,
-  parseStrategyId,
   parseTokenAmount,
   parseTxHash,
   parseUnixSeconds,
@@ -89,7 +88,7 @@ describe("OwnerAction -> OwnerSigner registry dispatch", () => {
 
     const action: OwnerAction = {
       kind: "deploy",
-      strategy: parseStrategyId("trend-follower"),
+      strategyKind: "trend",
       limits: {
         maxOrderNotional: parseTokenAmount(100_000_000n),
         maxPositionNotional: parseTokenAmount(200_000_000n),

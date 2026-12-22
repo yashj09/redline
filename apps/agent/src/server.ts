@@ -4,12 +4,13 @@ import {
   parseAccountId,
   parseBps,
   parseContractId,
-  parseStrategyId,
+  parseStrategyKind,
+  STRATEGIES,
   parseTokenAmount,
   stringifyWithBigInt,
   type Mode,
 } from "@redline/core";
-import { AgentEngine, defaultLimitsForm } from "./engine.js";
+import { AgentEngine, defaultLimitsForm, StrategyConflict } from "./engine.js";
 import type { LimitsForm, OwnerAction } from "./types.js";
 
 class HttpError extends Error {
@@ -114,9 +115,8 @@ function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
     case "deploy":
       return {
         kind: "deploy",
-        strategy: parseStrategyId(
-          typeof body.strategy === "string" ? body.strategy : "trend-follower",
-        ),
+        strategyKind: parseStrategyKind(body.strategyKind ??
+          (body.strategy === "trend-follower" ? "trend" : body.strategy ?? "trend")),
         limits: parseLimitsFormBody(body.limits),
       };
     case "deposit":
@@ -169,6 +169,12 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
     try {
       if (method === "GET" && path === "/api/health") {
         sendJson(res, 200, { ok: true, runMode: engine.runMode });
+        return;
+      }
+
+      if (method === "GET" && path === "/api/strategies") {
+        sendJson(res, 200, Object.values(STRATEGIES).map(({ id, name, description, needs }) =>
+          ({ id, name, description, needs })));
         return;
       }
 
@@ -261,6 +267,14 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
         return;
       }
 
+      if (method === "POST" && path === "/api/agent/strategy") {
+        const body = await readJsonBody(req);
+        if (typeof body.mandateId !== "string") throw new HttpError(400, "mandateId is required");
+        await engine.setStrategy(parseContractId(body.mandateId), parseStrategyKind(body.strategyKind));
+        sendJson(res, 200, { ok: true, state: engine.getState() });
+        return;
+      }
+
       if (method === "POST" && path === "/api/agent/start") {
         const body = await readJsonBody(req);
         if (typeof body.mandateId !== "string") {
@@ -328,7 +342,7 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
       sendJson(res, 404, { error: `Not found: ${method} ${path}` });
     } catch (err) {
       const status =
-        err instanceof HttpError
+        err instanceof StrategyConflict ? 409 : err instanceof HttpError
           ? err.status
           : err instanceof TypeError || err instanceof RangeError
             ? 400
