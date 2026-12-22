@@ -1,8 +1,10 @@
+import { nativeToScVal } from "@stellar/stellar-sdk";
+import { MAINNET_MARKET } from "./mainnet.js";
 import { STRATEGIES } from "./strategies/index.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   parseAccountId,
   parseBps,
@@ -249,4 +251,54 @@ describe("strategy replays", () => {
     expect(first.decisions.flatMap(d => d.intent.kind === "open" ? [d.intent.side] : [])).toEqual(sides);
     expect(first.decisions.filter(d => d.intent.kind === "hold")).toHaveLength(350 - trades * 2);
   });
+});
+
+it("runs a keyless shadow round trip with only Coinbase and Horizon GETs and RPC simulations", async () => {
+  vi.useFakeTimers();
+  try {
+    const venue = { ...VENUE, market: MAINNET_MARKET };
+    const base = makeReplayMandate();
+    const mandate = { ...base, limits: { ...base.limits, venues: [venue] } };
+    const sink = new InMemoryDecisionSink();
+    const prices = ["0.111", "0.110", "0.110"];
+    const data = {
+      accrued_at: 100n, funding_rate: 123n, funding_min: 1n, borrow_rate: 2n,
+      increased_borrow_rate: 3n, tokens: { long: 4n, short: 5n }, notional: { long: 6n, short: 7n },
+    };
+    const fetchFn = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes("coinbase")) return Response.json({ data: { amount: prices.shift() } });
+      if (String(url).includes("horizon")) {
+        return Response.json({ bids: [{ price: "0.109" }], asks: [{ price: "0.111" }] });
+      }
+      return Response.json({ result: { results: [{ xdr: nativeToScVal(data).toXDR("base64") }] } });
+    });
+    const options = {
+      runMode: "shadow" as const, mandate, venue, fetchFn, decisionSink: sink,
+      strategy: STRATEGIES.basis.create(venue.market), intervalMs: 31_000, maxTicks: 3,
+    };
+    expect(() => new Runner({ ...options, venueAdapter: new SimulatedVenueAdapter({ venue }) })).toThrow("keyless");
+    const run = new Runner(options).run();
+    await vi.advanceTimersByTimeAsync(62_000);
+    expect(await run).toMatchObject({ opens: 1, closes: 1, heartbeats: [], roundTripComplete: true });
+    expect(sink.records.map(d => d.intent.kind)).toEqual(["open", "reduce", "hold"]);
+    expect(sink.records.every(d => d.outcome.kind === "shadow")).toBe(true);
+    expect(sink.records[0]?.outcome).toMatchObject({ hypotheticalFill: sink.records[0]?.observation.tick.bid });
+    expect(sink.records[1]?.outcome).toMatchObject({ hypotheticalFill: sink.records[1]?.observation.tick.ask });
+    for (const { observation } of sink.records) {
+      expect(observation.tick).toMatchObject({ source: "mainnet", markProxy: "coinbase" });
+      expect(observation.perp?.network).toBe("mainnet");
+    }
+    const methods = [];
+    for (const [url, init] of fetchFn.mock.calls) {
+      if (String(url).includes("horizon") || String(url).includes("coinbase")) {
+        expect(init?.method ?? "GET").toBe("GET");
+      } else {
+        methods.push(JSON.parse(String(init?.body)).method);
+      }
+    }
+    expect(methods).not.toContain("sendTransaction");
+    expect(methods).toEqual(Array(6).fill("simulateTransaction"));
+  } finally {
+    vi.useRealTimers();
+  }
 });

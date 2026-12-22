@@ -106,6 +106,8 @@ export interface DecisionView {
   readonly verdictKind: "allowed" | "blocked";
   readonly verdictDetail: string;
   readonly outcomeKind: string;
+  readonly hypotheticalFill?: Price18;
+  readonly markProxy?: "coinbase";
   readonly txHash?: TxHash;
   readonly txStatus?: "SUCCESS" | "FAILED";
   readonly outcomeError?: string;
@@ -403,6 +405,8 @@ export function parseDecisionView(raw: unknown): DecisionView {
     verdictKind,
     verdictDetail,
     outcomeKind,
+    ...(outcomeKind === "shadow" ? { hypotheticalFill: parsePrice18(outcome.hypotheticalFill) } : {}),
+    ...(tick.markProxy === "coinbase" ? { markProxy: tick.markProxy } : {}),
     ...(txHash ? { txHash } : {}),
     ...(txStatus ? { txStatus } : {}),
     ...(outcomeError ? { outcomeError } : {}),

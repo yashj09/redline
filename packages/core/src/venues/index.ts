@@ -35,7 +35,7 @@ export const VENUE_ADAPTER_REGISTRY: Readonly<Record<ExecutionStyle, VenueAdapte
       ...opts.testnet,
     });
   },
-  none: (opts) => new ShadowVenueAdapter(opts.venue),
+  none: (opts) => new ShadowVenueAdapter({ venue: opts.venue, ...opts.simulated }),
 };
 
 export function createVenueAdapter(

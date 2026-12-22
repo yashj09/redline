@@ -244,22 +244,10 @@ export class SimulatedVenueAdapter implements VenueAdapter {
   }
 }
 
-export class ShadowVenueAdapter implements VenueAdapter {
-  readonly venue: Venue;
-
-  constructor(venue: Venue) {
-    this.venue = venue;
-  }
-
-  async positions(_holder: Address): Promise<readonly PositionView[]> {
-    return [];
-  }
-
-  async execute(
-    _mandate: Mandate,
-    _intent: Exclude<Intent, { kind: "hold" }>,
-    _tick: PriceTick,
-  ): Promise<Outcome> {
-    return { kind: "logged" };
+export class ShadowVenueAdapter extends SimulatedVenueAdapter {
+  override async execute(...args: Parameters<SimulatedVenueAdapter["execute"]>): Promise<Outcome> {
+    const result = await super.execute(...args);
+    if (result.kind !== "simulated") throw new Error("Expected a virtual fill");
+    return { kind: "shadow", hypotheticalFill: result.fillPrice };
   }
 }

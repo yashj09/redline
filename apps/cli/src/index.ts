@@ -10,7 +10,9 @@ import {
   StellarClient,
   computeEquity,
   createEphemeralSigner,
-  createTrendStrategy,
+  STRATEGIES,
+  MAINNET_MARKET,
+  parseStrategyKind,
   defaultDecisionsPath,
   defaultHeartbeatsPath,
   defaultPerpVenueFromDeployment,
@@ -23,7 +25,7 @@ import {
   parseBps,
   parseContractId,
   parseLedgerSeq,
-  parseStrategyId,
+  type StrategyId,
   parseTokenAmount,
   perpMetadataFromDeployment,
   price18ToDecimal,
@@ -72,19 +74,20 @@ function loadTestnetDeployment(): DeploymentRecord {
 
 function makeSimulatedMandate(
   deployment: DeploymentRecord,
+  strategy: StrategyId,
+  venue: ReturnType<typeof defaultPerpVenueFromDeployment>,
   mandateId?: ContractId,
 ): Mandate {
-  const venue = defaultPerpVenueFromDeployment(deployment);
   const placeholderAccount = parseAccountId(
     "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
   );
   return {
-    id: mandateId ?? parseContractId(deployment.contracts.market),
+    id: mandateId ?? venue.market,
     owner: placeholderAccount,
     agent: placeholderAccount,
     token: parseContractId(deployment.token),
     router: parseContractId(deployment.contracts.router),
-    strategy: parseStrategyId("trend-follower"),
+    strategy,
     mode: "Normal",
     lifecycle: "Active",
     lastHeartbeatLedger: parseLedgerSeq(0),
@@ -107,7 +110,8 @@ function printHelp(): void {
       "Usage: redline <command> [options]",
       "",
       "Commands:",
-      "  run      --mode replay|paper|live [--mandate <name|C...>] [--scenario <name>]",
+      `  run      --mode replay|paper|live|shadow [--strategy ${Object.keys(STRATEGIES).join("|")}]`,
+      "           [--mandate <name|C...>] [--scenario <name>]",
       "           [--fixture <path>] [--interval <sec>] [--max-ticks N] [--until-round-trip]",
       "  status   [--mandate <name|C...>]",
       "  arm      [--mandate <name|C...>] [--deposit <usdc>]",
@@ -120,14 +124,17 @@ function printHelp(): void {
 
 async function cmdRun(flags: Readonly<Record<string, string | boolean>>): Promise<void> {
   const rawMode = getStringFlag(flags, "mode");
-  if (!rawMode || !(rawMode in RUN_MODES)) {
+  if (!rawMode || !Object.hasOwn(RUN_MODES, rawMode)) {
     throw new Error(`--mode must be one of: ${Object.keys(RUN_MODES).join(", ")}`);
   }
   const runMode = rawMode as RunMode;
   const spec = RUN_MODES[runMode];
 
   const deployment = loadTestnetDeployment();
-  const venue = defaultPerpVenueFromDeployment(deployment);
+  const strategyKind = parseStrategyKind(flags.strategy ?? "trend");
+  const baseVenue = defaultPerpVenueFromDeployment(deployment);
+  const venue = runMode === "shadow" ? { ...baseVenue, market: MAINNET_MARKET } : baseVenue;
+  const strategy = STRATEGIES[strategyKind].create(venue.market);
   const perpMetadata = perpMetadataFromDeployment(deployment);
 
   const mandateRef = getStringFlag(flags, "mandate");
@@ -144,7 +151,11 @@ async function cmdRun(flags: Readonly<Record<string, string | boolean>>): Promis
   let agentSigner: Signer | undefined;
   let reportSignerSeed: Uint8Array | undefined;
 
-  if (spec.execution === "testnet") {
+  if (runMode === "shadow") {
+    if (mandateRef || scenario || fixturePath) throw new Error("Shadow uses a virtual Mandate and live mainnet reads only");
+    console.log(`[shadow] strategy=${strategyKind} markProxy="coinbase" spot=sdex market=${venue.market} execution=none`);
+  }
+  if (spec.needsKeys) {
     const mandateId = resolveMandateId(mandateRef, deployment);
     stellar = new StellarClient();
     mandateClient = new MandateClient(stellar, mandateId, { perpMetadata });
@@ -158,14 +169,14 @@ async function cmdRun(flags: Readonly<Record<string, string | boolean>>): Promis
     reportSignerSeed = loadReportSignerSeed(DEFAULT_REPORT_SIGNER_PATH);
   } else {
     const resolvedId = mandateRef ? resolveMandateId(mandateRef, deployment) : undefined;
-    mandate = makeSimulatedMandate(deployment, resolvedId);
+    mandate = makeSimulatedMandate(deployment, strategy.id, venue, resolvedId);
   }
 
   // Simulated runs never share a log with a live Mandate, so status and the console show only real decisions there.
   const decisionsPath =
     spec.execution === "testnet"
       ? defaultDecisionsPath(repoRoot, mandate.id)
-      : resolve(repoRoot, ".local", "agent", runMode, "decisions.jsonl");
+      : resolve(repoRoot, ".local", "agent", runMode, ...(runMode === "shadow" ? [strategyKind] : []), "decisions.jsonl");
   const heartbeatsPath = defaultHeartbeatsPath(decisionsPath);
   const riskStatePath = spec.execution === "testnet" ? defaultRiskStatePath(decisionsPath) : undefined;
   const decisionSink = new JsonlDecisionSink(decisionsPath);
@@ -181,7 +192,8 @@ async function cmdRun(flags: Readonly<Record<string, string | boolean>>): Promis
     runMode,
     mandate,
     venue,
-    strategy: createTrendStrategy({ market: venue.market }),
+    strategy,
+    onError: err => console.error(String(err)),
     scenario,
     fixturePath,
     intervalMs,

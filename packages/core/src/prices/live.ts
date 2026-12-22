@@ -124,6 +124,11 @@ export async function fetchLiveXlmPrice(
   const horizonUrl = opts.horizonUrl ?? HORIZON_XLM_USDC_ORDERBOOK_URL;
   const coinbaseUrl = opts.coinbaseUrl ?? COINBASE_XLM_USD_SPOT_URL;
 
+  if (source === "mainnet") {
+    const payload = await fetchJsonWithTimeout(coinbaseUrl, fetchFn, timeoutMs) as CoinbaseSpotResponse;
+    return { ...parseCoinbaseSpot(payload, feedId, now(), source), markProxy: "coinbase" };
+  }
+
   try {
     const json = (await fetchJsonWithTimeout(horizonUrl, fetchFn, timeoutMs)) as HorizonOrderBookResponse;
     return parseHorizonOrderBook(json, feedId, now(), source);

@@ -41,6 +41,8 @@ export function formatOutcome(outcome: Outcome): string {
       return "skipped";
     case "logged":
       return "logged";
+    case "shadow":
+      return `shadow@${price18ToDecimal(outcome.hypotheticalFill, 5)}`;
     case "simulated":
       return `simulated@${price18ToDecimal(outcome.fillPrice, 5)}`;
     case "submitted":
@@ -61,6 +63,7 @@ export function formatDecisionLine(d: Decision): string {
     `intent=${formatIntent(d.intent)}`,
     `verdict=${formatVerdict(d.verdict)}`,
     `outcome=${formatOutcome(d.outcome)}`,
+    d.rationale,
   ];
   return parts.join(" | ");
 }

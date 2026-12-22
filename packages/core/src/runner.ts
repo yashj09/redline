@@ -81,24 +81,22 @@ interface MandateStateFactoryInput {
   readonly stellar?: StellarClient;
 }
 
+function virtualState({ mandate, adapter }: MandateStateFactoryInput): MandateStateSource {
+  const sim = adapter as SimulatedVenueAdapter;
+  return {
+    async read() {
+      return {
+        mandate: { ...mandate, mode: sim.mode, lifecycle: sim.lifecycle },
+        idleBalance: sim.idleBalance,
+      };
+    },
+  };
+}
+
 const MANDATE_STATE_REGISTRY: Readonly<
   Record<RunModeSpec["execution"], (input: MandateStateFactoryInput) => MandateStateSource>
 > = {
-  simulated: ({ mandate, adapter }) => {
-    const sim = adapter as SimulatedVenueAdapter;
-    return {
-      async read(): Promise<MandateSnapshot> {
-        return {
-          mandate: {
-            ...mandate,
-            mode: sim.mode,
-            lifecycle: sim.lifecycle,
-          },
-          idleBalance: sim.idleBalance,
-        };
-      },
-    };
-  },
+  simulated: virtualState,
   testnet: ({ mandateClient, stellar }) => {
     if (!mandateClient || !stellar) {
       throw new Error("Testnet mandate state source requires mandateClient and stellar");
@@ -119,14 +117,7 @@ const MANDATE_STATE_REGISTRY: Readonly<
       },
     };
   },
-  none: ({ mandate }) => ({
-    async read(): Promise<MandateSnapshot> {
-      return {
-        mandate,
-        idleBalance: 0n as TokenAmount,
-      };
-    },
-  }),
+  none: virtualState,
 };
 
 interface TickStreamDriver {
@@ -283,6 +274,11 @@ export class Runner<S> {
   private lastMode: Mandate["mode"];
 
   constructor(options: RunnerOptions<S>) {
+    if (options.runMode === "shadow" && (options.agentSigner || options.reportSignerSeed ||
+        options.mandateClient || options.stellar || options.heartbeatController || options.venueAdapter ||
+        options.scenario || options.priceSource || options.fixturePath)) {
+      throw new Error("Shadow requires keyless reads and the built-in virtual execution path");
+    }
     this.options = options;
     this.spec = RUN_MODES[options.runMode];
     this.priceSourceKind = options.scenario ? "scenario" : this.spec.prices;
@@ -420,7 +416,10 @@ export class Runner<S> {
       intent,
       rationale,
       verdict,
-      outcome,
+      // Holds and blocks quote the reference mid without mutating the book or counting a fill.
+      outcome: this.options.runMode === "shadow" && outcome.kind === "skipped"
+        ? { kind: "shadow", hypotheticalFill: observation.tick.price }
+        : outcome,
     };
     this.sink.append(decision);
     this.options.onDecision?.(decision);
@@ -469,7 +468,7 @@ export class Runner<S> {
 
   private isSuccessfulExecution(outcome: Outcome): boolean {
     return (
-      outcome.kind === "simulated" ||
+      outcome.kind === "simulated" || outcome.kind === "shadow" ||
       (outcome.kind === "submitted" && outcome.status === "SUCCESS")
     );
   }
