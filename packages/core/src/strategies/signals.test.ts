@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { parseRate18, parseTokenAmount, parseUnixSeconds, type PerpMarketSnapshot } from "../domain.js";
 import { MAINNET_MARKET } from "../mainnet.js";
-import { createBasisStrategy, createBreakoutStrategy, createCarryStrategy, fundingPerSecond } from "./index.js";
+import { carryPerSecond, createBasisStrategy, createBreakoutStrategy, createCarryStrategy, fundingPerSecond } from "./index.js";
 import { MARKET, LIMITS, VENUE, obs } from "./fixtures.test-utils.js";
 
 const now = parseUnixSeconds(1797941113);
@@ -54,4 +54,17 @@ it("requires a volatility expansion, honors short permission and respects locked
   expect(strat.decide(state, obs("0.95", now, [pos]), LIMITS).rationale).toContain("locked");
   expect(strat.decide(state, obs("0.95", now + 1, [pos]), LIMITS).rationale).toContain("trailing stop");
   expect(strat.decide(state, obs("1", now + 1, [pos], "ReduceOnly"), LIMITS).intent.kind).toBe("reduce");
+});
+
+it("distinguishes unknown borrowing from zero and respects locks when the payer flips", () => {
+  const rates = carryPerSecond(perp, { long: 1n, short: 1n });
+  expect(rates.long).toEqual({ funding: -6373921868n, borrow: null, net: null });
+  expect(rates.short.borrow).toBe(0n);
+  expect(rates.short.net).toBe(rates.short.funding);
+  const strategy = createCarryStrategy({ market: MARKET });
+  const flipped = { ...perp, market: MARKET };
+  expect(strategy.decide(null, { ...obs("1", now, [pos]), perp: flipped }, LIMITS).rationale).toContain("locked");
+  const exit = strategy.decide(null, { ...obs("1", now + 1, [pos]), perp: flipped }, LIMITS);
+  expect(exit.intent).toMatchObject({ kind: "reduce", side: "long" });
+  expect(exit.rationale).toContain("flipped");
 });

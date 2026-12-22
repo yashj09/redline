@@ -1,4 +1,4 @@
-import { parseStrategyId, type PerpMarketSnapshot, type Side, type Strategy } from "../domain.js";
+import { parseStrategyId, type PerpMarketSnapshot, type Side, type SidePair, type Strategy } from "../domain.js";
 import { PRICE_SCALE } from "../prices/decimal.js";
 import { actions, clampOrderSize, DEFAULT_ORDER, positionFor, type OrderConfig } from "./common.js";
 
@@ -19,6 +19,20 @@ export function fundingPerSecond(perp: PerpMarketSnapshot, side: Side): bigint |
   return rate * notional[payer] / notional[side];
 }
 
+export function carryPerSecond(perp: PerpMarketSnapshot, added: SidePair<bigint>) {
+  function quote(side: Side, opposite: Side) {
+    const funding = fundingPerSecond(perp, side);
+    const borrow = perp.tokens[side] + added[side] < perp.tokens[opposite] ? 0n : null;
+    const net = funding === null || borrow === null ? null : funding - borrow;
+    return { funding, borrow, net };
+  }
+  return { long: quote("long", "short"), short: quote("short", "long") };
+}
+
+function aprBps(rate: bigint) {
+  return Number(rate * 31_536_000n) / 1e14;
+}
+
 export function createCarryStrategy(options: Partial<CarryConfig> & Pick<OrderConfig, "market">): Strategy<null> {
   const config = { ...DEFAULT_ORDER, entryAprBps: 1000, exitAprBps: 300, maxAgeSeconds: 30, ...options };
   return {
@@ -29,29 +43,27 @@ export function createCarryStrategy(options: Partial<CarryConfig> & Pick<OrderCo
       const { perp, tick } = obs;
       const pos = positionFor(obs, config.market);
       const side = pos?.side ?? (perp && perp.fundingRate < 0n ? "long" : "short");
-      const opposite = side === "long" ? "short" : "long";
-      const funding = perp && fundingPerSecond(perp, side);
-      const aprBps = funding === null ? null : Number(funding * 31_536_000n) / 1e14;
-      const metrics = aprBps === null ? "" : `${side} funding=${aprBps.toFixed(2)}bps APR`;
+      const { notional } = clampOrderSize(config, limits);
+      // Round potential orders up so a fractional token cannot hide a borrowing tie.
+      const rates = perp && carryPerSecond(perp, {
+        long: pos ? 0n : (notional * PRICE_SCALE + tick.ask - 1n) / tick.ask,
+        short: pos ? 0n : (notional * PRICE_SCALE + tick.bid - 1n) / tick.bid,
+      });
+      const quote = rates?.[side];
+      const metrics = quote?.funding == null ? "" : `${side} funding=${aprBps(quote.funding).toFixed(2)}bps APR`;
       const { gate, hold, close, open } = actions(null, obs, config, limits, metrics);
       const gated = gate();
       if (gated) return gated;
       if (!perp || perp.market !== config.market) return hold("missing perp snapshot");
       if (tick.observedAt - perp.observedAt > config.maxAgeSeconds) return hold("stale perp snapshot");
-      if (aprBps === null) return hold("unknown funding direction or empty receiver OI");
-      if (pos && aprBps < 0) return close(pos, "funding flipped");
-
-      // Round exposure up so a fractional token cannot hide a borrowing tie.
-      const price = side === "long" ? tick.ask : tick.bid;
-      const order = clampOrderSize(config, limits);
-      const added = pos ? 0n : (order.notional * PRICE_SCALE + price - 1n) / price;
-      if (perp.tokens[side] + added >= perp.tokens[opposite]) {
-        return hold("borrowing unknown at this utilization");
-      }
+      if (!quote || quote.funding === null) return hold("unknown funding direction or empty receiver OI");
+      if (pos && quote.funding < 0n) return close(pos, "funding flipped");
+      if (quote.net === null) return hold("borrowing unknown at this utilization");
+      const netApr = aprBps(quote.net);
       if (pos) {
-        return aprBps < config.exitAprBps ? close(pos, "low net carry") : hold("receiving carry, borrow=0");
+        return netApr < config.exitAprBps ? close(pos, "low net carry") : hold("receiving carry, borrow=0");
       }
-      return aprBps >= config.entryAprBps ? open(side, "net carry, borrow=0") : hold("carry below entry, borrow=0");
+      return netApr >= config.entryAprBps ? open(side, "net carry, borrow=0") : hold("carry below entry, borrow=0");
     },
   };
 }

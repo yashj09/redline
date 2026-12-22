@@ -8,6 +8,7 @@ import {
   type LedgerSeq,
   type Mandate,
   type MarketContextSource,
+  type MarketContext,
   type Observation,
   type Outcome,
   type PriceSource,
@@ -477,9 +478,13 @@ export class Runner<S> {
     const at = this.clock.now(tick);
     let snapshot: MandateSnapshot;
     let positions: readonly PositionView[];
+    let context: MarketContext;
     try {
-      snapshot = await this.stateSource.read();
-      positions = await this.adapter.positions(snapshot.mandate.id);
+      [snapshot, positions, context] = await Promise.all([
+        this.stateSource.read(),
+        this.adapter.positions(this.options.mandate.id),
+        this.contextSource.latest(tick),
+      ]);
     } catch (err) {
       if (this.continueOnTransientError) {
         this.options.onError?.(err);
@@ -489,7 +494,7 @@ export class Runner<S> {
     }
     let equity = computeEquity(snapshot.idleBalance, positions, tick);
     let obs: Observation = {
-      ...await this.contextSource.latest(tick),
+      ...context,
       tick,
       positions,
       equity,
