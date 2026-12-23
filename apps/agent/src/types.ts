@@ -37,6 +37,62 @@ export interface PositionRow {
 
 export type StrategyHealth = "ok" | "warning" | "critical" | "flat";
 
+export interface IdleSupplyRow {
+  readonly pool: ContractId;
+  readonly poolName: string;
+  readonly amount: TokenAmount;
+  readonly supplyAprPct: number | null;
+}
+
+export interface LoanRow {
+  readonly pool: ContractId;
+  readonly poolName: string;
+  readonly collateral: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debt: TokenAmount;
+  readonly cFactor: number;
+  readonly lFactor: number;
+  readonly healthFeed: number | null;
+  readonly healthBlend: number | null;
+  readonly borrowAprPct: number | null;
+  readonly triggerHealth: number;
+  readonly releaseHealth: number;
+  readonly collateralDeltaUsdc: TokenAmount | null;
+  readonly hedgeShortNotional: TokenAmount;
+}
+
+export interface LendingView {
+  readonly enabled: boolean;
+  readonly refinancerEnabled: boolean;
+  readonly allowedPools: readonly { readonly id: ContractId; readonly name: string }[];
+  readonly refinancer: ContractId | null;
+  readonly liquidUsdc: TokenAmount;
+  readonly idleSupplies: readonly IdleSupplyRow[];
+  readonly totalIdleSupplied: TokenAmount;
+  readonly loan: LoanRow | null;
+}
+
+export interface RefinancePlanView {
+  readonly mandateId: ContractId;
+  readonly fromPool: ContractId;
+  readonly fromPoolName: string;
+  readonly toPool: ContractId;
+  readonly toPoolName: string;
+  readonly receiver: ContractId;
+  readonly supportedRoute: boolean;
+  readonly collateralAsset: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debtAmount: TokenAmount;
+  readonly sourceBorrowAprPct: number;
+  readonly destBorrowAprPct: number;
+  readonly aprDeltaBps: number;
+  readonly destinationCostsMore: boolean;
+  readonly healthFeed: { readonly before: number; readonly after: number };
+  readonly healthBlend: { readonly before: number; readonly after: number };
+  readonly canExecute: boolean;
+  readonly reason?: string;
+}
+
 export interface StrategyRow {
   readonly mandateId: ContractId;
   readonly strategy: StrategyId;
@@ -51,6 +107,7 @@ export interface StrategyRow {
   readonly health: StrategyHealth;
   readonly heartbeat: HeartbeatView;
   readonly agentRunning: boolean;
+  readonly lending: LendingView;
 }
 
 export interface FeedView {
@@ -89,13 +146,33 @@ export interface LimitsForm {
   readonly unwindBounty: TokenAmount;
   readonly maxDailyLoss: TokenAmount;
   readonly maxDrawdownBps: Bps;
+  readonly includeLending?: boolean;
+  readonly includeRefinancer?: boolean;
 }
 
 export type OwnerAction =
   | { readonly kind: "deploy"; readonly limits: LimitsForm; readonly strategyKind: StrategyKind }
   | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: TokenAmount }
   | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
-  | { readonly kind: "kill"; readonly mandateId: ContractId };
+  | { readonly kind: "kill"; readonly mandateId: ContractId }
+  | {
+      readonly kind: "open-loan";
+      readonly mandateId: ContractId;
+      readonly pool: ContractId;
+      readonly collateralAmount: TokenAmount;
+      readonly borrowAmount: TokenAmount;
+    }
+  | {
+      readonly kind: "close-loan";
+      readonly mandateId: ContractId;
+      readonly topUp: TokenAmount;
+    }
+  | {
+      readonly kind: "recall-idle";
+      readonly mandateId: ContractId;
+      readonly pool: ContractId;
+      readonly amount: TokenAmount | "all";
+    };
 
 export type OwnerActionResult =
   | { readonly status: "submitted"; readonly tx: TxRecord; readonly mandateId?: ContractId }
@@ -127,4 +204,7 @@ export interface ConsoleMeta {
   readonly agentAddress: AccountId;
   readonly ownerUsdcBalance: TokenAmount | null;
   readonly currentLedger: number;
+  readonly lendingPools: readonly { readonly id: ContractId; readonly name: string }[];
+  readonly refinancer: ContractId;
+  readonly collateralAsset: ContractId;
 }

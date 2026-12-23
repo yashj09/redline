@@ -82,7 +82,7 @@ export const OWNER_SIGNER_REGISTRY: Readonly<Record<OwnerSignerKind, OwnerSigner
 };
 
 export type OwnerActionBuilderMap<TCtx> = {
-  readonly [K in OwnerAction["kind"]]: (
+  readonly [K in OwnerAction["kind"]]?: (
     action: Extract<OwnerAction, { kind: K }>,
     ctx: TCtx,
   ) => Promise<PreparedOwnerOperation> | PreparedOwnerOperation;
@@ -93,10 +93,12 @@ export async function prepareOwnerAction<TCtx>(
   builders: OwnerActionBuilderMap<TCtx>,
   ctx: TCtx,
 ): Promise<PreparedOwnerOperation> {
-  const builder = builders[action.kind] as (
-    a: OwnerAction,
-    c: TCtx,
-  ) => Promise<PreparedOwnerOperation> | PreparedOwnerOperation;
+  const builder = builders[action.kind] as
+    | ((a: OwnerAction, c: TCtx) => Promise<PreparedOwnerOperation> | PreparedOwnerOperation)
+    | undefined;
+  if (!builder) {
+    throw new Error(`No builder registered for OwnerAction kind: ${action.kind}`);
+  }
   return builder(action, ctx);
 }
 

@@ -3,11 +3,19 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  BLEND_TESTNET_ORACLE,
+  BLEND_V2_1_POOL,
+  BLEND_V2_POOL,
   DEFAULT_LOSS_LIMITS,
   MandateClient,
+  PORTAGE_TESTNET_RECEIVER,
   RUN_MODES,
   Runner,
   StellarClient,
+  apr7ToPercent,
+  blendPoolName,
+  blendSupplyApr,
+  buildRefinancePlan,
   computeEquity,
   createEphemeralSigner,
   STRATEGIES,
@@ -21,6 +29,7 @@ import {
   fundFriendbot,
   loadDeploymentRecord,
   loadReportSignerSeed,
+  loanHealth,
   parseAccountId,
   parseBps,
   parseContractId,
@@ -29,7 +38,13 @@ import {
   parseTokenAmount,
   perpMetadataFromDeployment,
   price18ToDecimal,
+  readBlendOraclePrice18,
+  readBlendPoolConfig,
+  readBlendPositions,
+  readBlendReserve,
   readLatestSignedReport,
+  readMandateIdleSupplies,
+  readMandateLoanSnapshot,
   readRecentDecisions,
   readZenexPositions,
   resolveMandateId,
@@ -42,6 +57,7 @@ import {
   type Mandate,
   type RunMode,
   type Signer,
+  type Venue,
 } from "@redline/core";
 import {
   getBoolFlag,
@@ -117,6 +133,7 @@ function printHelp(): void {
       "  arm      [--mandate <name|C...>] [--deposit <usdc>]",
       "  stop     [--mandate <name|C...>] [--as owner|agent]",
       "  unwind   [--mandate <name|C...>] [--as <identity>]",
+      "  refinance --mandate <name|C...> [--plan] [--to <pool>] [--receiver <addr>]",
       "  deployments [network]",
     ].join("\n"),
   );
@@ -238,12 +255,24 @@ async function cmdStatus(flags: Readonly<Record<string, string | boolean>>): Pro
     stellar.latestLedger(),
     fetchLiveXlmPrice(venue.feedId).catch(() => null),
   ]);
-  const [idleBalance, positions] = await Promise.all([
+  const lendingPools = mandate.limits.venues
+    .filter((v): v is Extract<Venue, { kind: "lending" }> => v.kind === "lending")
+    .map((v) => v.pool);
+
+  const [idleBalance, positions, idleSupplies, loan] = await Promise.all([
     client.idleBalance(mandate.token),
     readZenexPositions(stellar, venue, mandateId),
+    lendingPools.length > 0 ? readMandateIdleSupplies(client, lendingPools) : Promise.resolve([]),
+    lendingPools.length > 0
+      ? readMandateLoanSnapshot(stellar, client, mandate.token, latest.closeTime).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
-  const equity = liveTick ? computeEquity(idleBalance, positions, liveTick) : idleBalance;
+  const equity = liveTick
+    ? computeEquity(idleBalance, positions, liveTick, { idleSupplies, loan })
+    : parseTokenAmount(
+        idleBalance + idleSupplies.reduce((acc, s) => acc + s.amount, 0n),
+      );
   const ledgersSinceHb = latest.sequence - mandate.lastHeartbeatLedger;
 
   console.log(`Mandate:    ${mandate.id}`);
@@ -259,6 +288,37 @@ async function cmdStatus(flags: Readonly<Record<string, string | boolean>>): Pro
     `Limits:     maxOrder=${formatUsdc(mandate.limits.maxOrderNotional, 2)} maxPos=${formatUsdc(mandate.limits.maxPositionNotional, 2)} maxLev=${(mandate.limits.maxLeverageBps / 10_000).toFixed(2)}x expires=${mandate.limits.expiresAtLedger} bounty=${formatUsdc(mandate.limits.unwindBounty, 2)}`,
   );
   console.log(`Idle USDC:  ${formatUsdc(idleBalance)}`);
+  if (lendingPools.length > 0) {
+    if (idleSupplies.length === 0) {
+      console.log("Supplied:   0.0000 USDC");
+    } else {
+      const aprRows = await Promise.all(
+        idleSupplies.map(async (s) => {
+          const [cfg, res] = await Promise.all([
+            readBlendPoolConfig(stellar, s.pool).catch(() => null),
+            readBlendReserve(stellar, s.pool, mandate.token).catch(() => null),
+          ]);
+          const apr = cfg && res ? `${apr7ToPercent(blendSupplyApr(res, cfg.backstopRate)).toFixed(2)}% APR` : "APR n/a";
+          return `${blendPoolName(s.pool)}: ${formatUsdc(s.amount)} (${apr})`;
+        }),
+      );
+      console.log(`Supplied:   ${aprRows.join(" | ")}`);
+    }
+    if (!loan) {
+      console.log("Loan:       none");
+    } else {
+      const blendXlmPx = await readBlendOraclePrice18(
+        stellar,
+        BLEND_TESTNET_ORACLE,
+        loan.collateral,
+      ).catch(() => null);
+      const feedH = liveTick ? loanHealth(loan, liveTick.price).toFixed(3) : "n/a";
+      const blendH = blendXlmPx ? loanHealth(loan, blendXlmPx).toFixed(3) : "n/a";
+      console.log(
+        `Loan:       pool=${blendPoolName(loan.pool)} collateral=${(Number(loan.collateralAmount) / 1e7).toFixed(2)} XLM debt=${formatUsdc(loan.debt, 2)} health(feed)=${feedH} health(blend)=${blendH}`,
+      );
+    }
+  }
   console.log(
     `Equity:     ${formatUsdc(equity)}${liveTick ? ` (XLM/USD=$${price18ToDecimal(liveTick.price, 5)} live)` : ""}`,
   );
@@ -419,6 +479,87 @@ async function cmdUnwind(flags: Readonly<Record<string, string | boolean>>): Pro
   console.log(`[unwind] tx=${txExplorerUrl(unwindRes.txHash)}`);
 }
 
+async function cmdRefinance(flags: Readonly<Record<string, string | boolean>>): Promise<void> {
+  const deployment = loadTestnetDeployment();
+  const venue = defaultPerpVenueFromDeployment(deployment);
+  const mandateId = resolveMandateId(getStringFlag(flags, "mandate"), deployment);
+  const planOnly = getBoolFlag(flags, "plan");
+
+  const stellar = new StellarClient();
+  const client = new MandateClient(stellar, mandateId, {
+    perpMetadata: perpMetadataFromDeployment(deployment),
+  });
+  const [mandate, latest] = await Promise.all([client.state(), stellar.latestLedger()]);
+  const loan = await readMandateLoanSnapshot(stellar, client, mandate.token, latest.closeTime);
+  if (!loan) {
+    throw new Error(`Mandate ${mandateId} has no active Blend loan.`);
+  }
+
+  const fromPool = loan.pool;
+  const toPoolFlag = getStringFlag(flags, "to");
+  const toPool = toPoolFlag
+    ? parseContractId(toPoolFlag)
+    : fromPool === BLEND_V2_POOL
+      ? BLEND_V2_1_POOL
+      : BLEND_V2_POOL;
+  const receiverFlag = getStringFlag(flags, "receiver");
+  const receiver = receiverFlag ? parseContractId(receiverFlag) : PORTAGE_TESTNET_RECEIVER;
+
+  const [srcDebtRes, dstDebtRes, dstCollatRes, blendXlmPx, feedTick] = await Promise.all([
+    readBlendReserve(stellar, fromPool, mandate.token),
+    readBlendReserve(stellar, toPool, mandate.token),
+    readBlendReserve(stellar, toPool, loan.collateral),
+    readBlendOraclePrice18(stellar, BLEND_TESTNET_ORACLE, loan.collateral),
+    fetchLiveXlmPrice(venue.feedId),
+  ]);
+
+  const plan = buildRefinancePlan({
+    fromPool,
+    toPool,
+    receiver,
+    loan,
+    sourceDebtReserve: srcDebtRes,
+    destDebtReserve: dstDebtRes,
+    destCollateralReserve: dstCollatRes,
+    feedPrice18: feedTick.price,
+    blendOraclePrice18: blendXlmPx,
+  });
+
+  console.log(`Mandate:    ${mandateId}`);
+  console.log(`Route:      ${blendPoolName(plan.fromPool)} (${plan.fromPool}) -> ${blendPoolName(plan.toPool)} (${plan.toPool})`);
+  console.log(`Receiver:   ${plan.receiver} (route supported: ${plan.supportedRoute ? "yes, V2 -> V2.1" : "no, V2 -> V2.1 only"})`);
+  console.log(`Collateral: ${(Number(plan.collateralAmount) / 1e7).toFixed(4)} XLM`);
+  console.log(`Debt:       ${formatUsdc(plan.debtAmount)}`);
+  console.log(
+    `Borrow APR: ${apr7ToPercent(plan.sourceBorrowApr7).toFixed(2)}% -> ${apr7ToPercent(plan.destBorrowApr7).toFixed(2)}% (${plan.aprDeltaBps >= 0 ? "+" : ""}${plan.aprDeltaBps} bps)${plan.destinationCostsMore ? " [destination costs more]" : ""}`,
+  );
+  console.log(
+    `Health (our feed):   ${plan.healthFeed.before.toFixed(3)} -> ${plan.healthFeed.after.toFixed(3)}`,
+  );
+  console.log(
+    `Health (Blend mock): ${plan.healthBlend.before.toFixed(3)} -> ${plan.healthBlend.after.toFixed(3)}`,
+  );
+
+  if (planOnly) return;
+  if (!plan.supportedRoute) {
+    throw new Error("Refinance route is V2 -> V2.1 only with the Portage receiver.");
+  }
+
+  const agent = stellarCliSigner(DEFAULT_AGENT_IDENTITY);
+  const res = await client.refinance(agent, toPool, receiver);
+  console.log(`[refinance] status=${res.status} ${txExplorerUrl(res.txHash)}`);
+  if (res.status !== "SUCCESS") {
+    throw new Error(`Refinance failed: ${res.error ?? res.txHash}`);
+  }
+  const [srcAfter, dstAfter] = await Promise.all([
+    readBlendPositions(stellar, fromPool, mandateId),
+    readBlendPositions(stellar, toPool, mandateId),
+  ]);
+  console.log(
+    `[refinance] post-positions: sourceLiabilities=${Object.keys(srcAfter.liabilities).length} destLiabilities=${Object.keys(dstAfter.liabilities).length}`,
+  );
+}
+
 function cmdDeployments(positionals: readonly string[]): void {
   const network = positionals[0] ?? "testnet";
   const file = deploymentPath(network);
@@ -451,6 +592,9 @@ async function main(): Promise<void> {
       return;
     case "unwind":
       await cmdUnwind(flags);
+      return;
+    case "refinance":
+      await cmdRefinance(flags);
       return;
     case "deployments":
       cmdDeployments(positionals);

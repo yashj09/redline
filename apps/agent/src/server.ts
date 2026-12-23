@@ -106,6 +106,10 @@ function parseLimitsFormBody(raw: unknown): LimitsForm {
       obj.maxDrawdownBps !== undefined
         ? parseBps(Number(obj.maxDrawdownBps))
         : defaults.maxDrawdownBps,
+    ...(typeof obj.includeLending === "boolean" ? { includeLending: obj.includeLending } : {}),
+    ...(typeof obj.includeRefinancer === "boolean"
+      ? { includeRefinancer: obj.includeRefinancer }
+      : {}),
   };
 }
 
@@ -144,6 +148,44 @@ function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
       return {
         kind: "kill",
         mandateId: parseContractId(body.mandateId),
+      };
+    case "open-loan":
+      if (
+        typeof body.mandateId !== "string" ||
+        typeof body.pool !== "string" ||
+        body.collateralAmount === undefined ||
+        body.borrowAmount === undefined
+      ) {
+        throw new HttpError(400, "open-loan requires mandateId, pool, collateralAmount, and borrowAmount");
+      }
+      return {
+        kind: "open-loan",
+        mandateId: parseContractId(body.mandateId),
+        pool: parseContractId(body.pool),
+        collateralAmount: parseTokenAmount(body.collateralAmount as string | number | bigint),
+        borrowAmount: parseTokenAmount(body.borrowAmount as string | number | bigint),
+      };
+    case "close-loan":
+      if (typeof body.mandateId !== "string" || body.topUp === undefined) {
+        throw new HttpError(400, "close-loan requires mandateId and topUp");
+      }
+      return {
+        kind: "close-loan",
+        mandateId: parseContractId(body.mandateId),
+        topUp: parseTokenAmount(body.topUp as string | number | bigint),
+      };
+    case "recall-idle":
+      if (typeof body.mandateId !== "string" || typeof body.pool !== "string") {
+        throw new HttpError(400, "recall-idle requires mandateId and pool");
+      }
+      return {
+        kind: "recall-idle",
+        mandateId: parseContractId(body.mandateId),
+        pool: parseContractId(body.pool),
+        amount:
+          body.amount === undefined || body.amount === "all"
+            ? "all"
+            : parseTokenAmount(body.amount as string | number | bigint),
       };
     default:
       throw new HttpError(400, `Unsupported OwnerAction kind: ${String(kind)}`);
@@ -316,6 +358,33 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
         const name = rawName === undefined || rawName === "" ? null : rawName;
         const feed = engine.setScenario(name);
         sendJson(res, 200, { ok: true, scenario: name, feed });
+        return;
+      }
+
+      if (method === "GET" && path === "/api/lending/refinance-plan") {
+        const mandateParam = url.searchParams.get("mandate");
+        if (!mandateParam) {
+          throw new HttpError(400, "mandate query param is required");
+        }
+        const toPoolParam = url.searchParams.get("toPool");
+        const plan = await engine.getRefinancePlan(
+          parseContractId(mandateParam),
+          toPoolParam ? parseContractId(toPoolParam) : undefined,
+        );
+        sendJson(res, 200, plan);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/agent/refinance") {
+        const body = await readJsonBody(req);
+        if (typeof body.mandateId !== "string") {
+          throw new HttpError(400, "mandateId is required");
+        }
+        const toPool = typeof body.toPool === "string" ? parseContractId(body.toPool) : undefined;
+        const receiver =
+          typeof body.receiver === "string" ? parseContractId(body.receiver) : undefined;
+        const result = await engine.refinanceLoan(parseContractId(body.mandateId), toPool, receiver);
+        sendJson(res, 200, result);
         return;
       }
 

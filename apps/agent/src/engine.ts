@@ -2,19 +2,33 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  BLEND_TESTNET_ORACLE,
+  BLEND_TESTNET_POOLS,
+  BLEND_V2_1_POOL,
+  BLEND_V2_POOL,
+  DEFAULT_HEDGE_RELEASE_HEALTH,
+  DEFAULT_HEDGE_TRIGGER_HEALTH,
   DEFAULT_LOSS_LIMITS,
   JsonlDecisionSink,
   JsonlHeartbeatSink,
   LiveHeartbeatController,
   MandateClient,
+  PORTAGE_TESTNET_RECEIVER,
   Runner,
   STROOPS,
   SimulatedVenueAdapter,
   StellarClient,
   SwitchablePriceSource,
   TESTNET_USDC_ASSET,
+  TESTNET_XLM_SAC,
   adjustRiskStateForCashFlow,
+  apr7ToPercent,
+  blendBorrowApr,
+  blendPoolName,
+  blendSupplyApr,
   buildDeployMandateOperation,
+  buildRefinancePlan,
+  collateralValueUsdc,
   computeEquity,
   computePriceBound,
   createEphemeralSigner,
@@ -34,6 +48,7 @@ import {
   loadDeploymentRecord,
   loadReportSignerSeed,
   loadRiskStateFile,
+  loanHealth,
   parseAccountId,
   parseBps,
   parseContractId,
@@ -43,7 +58,12 @@ import {
   parseTxHash,
   parseUnixSeconds,
   perpMetadataFromDeployment,
+  readBlendOraclePrice18,
+  readBlendPoolConfig,
+  readBlendReserve,
   readLatestSignedReport,
+  readMandateIdleSupplies,
+  readMandateLoanSnapshot,
   readRecentDecisions,
   readZenexPositions,
   saveRiskStateFile,
@@ -56,13 +76,16 @@ import {
   type DeploymentRecord,
   type HeartbeatController,
   type HeartbeatRecord,
+  type IdleSupply,
   type Intent,
   type Lifecycle,
   type Limits,
+  type LoanSnapshot,
   type LossLimits,
   type Mandate,
   type Mode,
   type PositionView,
+  type Price18,
   type PriceTick,
   type RunMode,
   type SignedReportRecord,
@@ -92,12 +115,16 @@ import type {
   ConsoleMeta,
   ConsoleState,
   FeedView,
+  IdleSupplyRow,
+  LendingView,
   LimitsForm,
+  LoanRow,
   MandateConfigRecord,
   OwnerAction,
   OwnerActionResult,
   OwnerSignerKind,
   PositionRow,
+  RefinancePlanView,
   StrategyHealth,
   StrategyRow,
   TxRecord,
@@ -122,6 +149,8 @@ interface ManagedMandate {
   config: MandateConfigRecord;
   mandate: Mandate;
   idleBalance: TokenAmount;
+  idleSupplies: readonly IdleSupply[];
+  loan: LoanSnapshot | null;
   positions: readonly PositionView[];
   unwindable: UnwindReason | null;
   client?: MandateClient;
@@ -131,6 +160,11 @@ interface ManagedMandate {
   runnerAbort: AbortController | null;
   runnerPromise: Promise<unknown> | null;
   heartbeatController: HeartbeatController | null;
+}
+
+interface PoolRateCache {
+  readonly supplyAprPct: number;
+  readonly borrowAprPct: number;
 }
 
 function nowUnix(): UnixSeconds {
@@ -233,6 +267,8 @@ export class AgentEngine {
   private currentLedger = 1_000;
   private latestTick: PriceTick | null = null;
   private latestReport: SignedReportRecord | null = null;
+  private blendOracleXlmPrice: Price18 | null = null;
+  private readonly poolRates = new Map<ContractId, PoolRateCache>();
 
   private feedUnsub: (() => void) | null = null;
   private stateTimer: ReturnType<typeof setInterval> | null = null;
@@ -412,14 +448,23 @@ export class AgentEngine {
       });
       try {
         const [mandate, unwindable] = await Promise.all([client.state(), client.unwindable()]);
-        const [idleBalance, positions] = await Promise.all([
+        const lendingPools = mandate.limits.venues
+          .filter((v): v is Extract<Venue, { kind: "lending" }> => v.kind === "lending")
+          .map((v) => v.pool);
+        const [idleBalance, positions, idleSupplies, loan] = await Promise.all([
           client.idleBalance(mandate.token),
           readZenexPositions(stellar, this.venue, config.mandateId),
+          lendingPools.length > 0 ? readMandateIdleSupplies(client, lendingPools) : Promise.resolve([]),
+          lendingPools.length > 0
+            ? readMandateLoanSnapshot(stellar, client, mandate.token, nowUnix()).catch(() => null)
+            : Promise.resolve(null),
         ]);
         this.mandates.set(config.mandateId, {
           config,
           mandate,
           idleBalance,
+          idleSupplies,
+          loan,
           positions,
           unwindable,
           client,
@@ -510,13 +555,26 @@ export class AgentEngine {
             entry.client.state(),
             entry.client.unwindable(),
           ]);
-          const [idleBalance, positions] = await Promise.all([
+          const lendingPools = mandate.limits.venues
+            .filter((v): v is Extract<Venue, { kind: "lending" }> => v.kind === "lending")
+            .map((v) => v.pool);
+          const [idleBalance, positions, idleSupplies, loan] = await Promise.all([
             entry.client.idleBalance(mandate.token),
             readZenexPositions(stellar, this.venue, entry.config.mandateId),
+            lendingPools.length > 0
+              ? readMandateIdleSupplies(entry.client, lendingPools).catch(() => entry.idleSupplies)
+              : Promise.resolve([]),
+            lendingPools.length > 0
+              ? readMandateLoanSnapshot(stellar, entry.client, mandate.token, latest.closeTime).catch(
+                  () => entry.loan,
+                )
+              : Promise.resolve(null),
           ]);
           entry.mandate = mandate;
           entry.unwindable = unwindable;
           entry.idleBalance = idleBalance;
+          entry.idleSupplies = idleSupplies;
+          entry.loan = loan;
           entry.positions = positions;
         } catch (err) {
           console.error(
@@ -524,11 +582,48 @@ export class AgentEngine {
           );
         }
       }
+
+      const anyLending = [...this.mandates.values()].some((m) =>
+        m.mandate.limits.venues.some((v) => v.kind === "lending"),
+      );
+      if (anyLending) {
+        await this.refreshBlendRates(stellar, tokenId);
+      }
       this.emitState();
     } catch (err) {
       console.error(`[agent] refresh state error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.refreshing = false;
+    }
+  }
+
+  private async refreshBlendRates(stellar: StellarClient, usdcSac: ContractId): Promise<void> {
+    try {
+      const [oraclePx, ...poolEntries] = await Promise.all([
+        readBlendOraclePrice18(stellar, BLEND_TESTNET_ORACLE, TESTNET_XLM_SAC).catch(
+          () => this.blendOracleXlmPrice,
+        ),
+        ...BLEND_TESTNET_POOLS.map(async (p) => {
+          const [cfg, usdcRes] = await Promise.all([
+            readBlendPoolConfig(stellar, p.id),
+            readBlendReserve(stellar, p.id, usdcSac),
+          ]);
+          return {
+            id: p.id,
+            supplyAprPct: apr7ToPercent(blendSupplyApr(usdcRes, cfg.backstopRate)),
+            borrowAprPct: apr7ToPercent(blendBorrowApr(usdcRes)),
+          };
+        }),
+      ]);
+      this.blendOracleXlmPrice = oraclePx;
+      for (const p of poolEntries) {
+        this.poolRates.set(p.id, {
+          supplyAprPct: p.supplyAprPct,
+          borrowAprPct: p.borrowAprPct,
+        });
+      }
+    } catch {
+      // Non-fatal: keep last cached Blend rates.
     }
   }
 
@@ -544,6 +639,62 @@ export class AgentEngine {
       agentAddress: this.agentAddress,
       ownerUsdcBalance: this.ownerUsdcBalance,
       currentLedger: this.currentLedger,
+      lendingPools: BLEND_TESTNET_POOLS.map((p) => ({ id: p.id, name: p.name })),
+      refinancer: PORTAGE_TESTNET_RECEIVER,
+      collateralAsset: TESTNET_XLM_SAC,
+    };
+  }
+
+  private buildLendingView(entry: ManagedMandate, idle: TokenAmount): LendingView {
+    const allowedPools = entry.mandate.limits.venues
+      .filter((v): v is Extract<Venue, { kind: "lending" }> => v.kind === "lending")
+      .map((v) => ({ id: v.pool, name: blendPoolName(v.pool) }));
+    const refinancerVenue = entry.mandate.limits.venues.find(
+      (v): v is Extract<Venue, { kind: "refinancer" }> => v.kind === "refinancer",
+    );
+    const enabled = this.runMode === "live" && allowedPools.length > 0;
+    const idleSupplies: IdleSupplyRow[] = entry.idleSupplies.map((s) => ({
+      pool: s.pool,
+      poolName: blendPoolName(s.pool),
+      amount: s.amount,
+      supplyAprPct: this.poolRates.get(s.pool)?.supplyAprPct ?? null,
+    }));
+    const totalIdleSupplied = parseTokenAmount(
+      entry.idleSupplies.reduce((acc, s) => acc + s.amount, 0n),
+    );
+    const shortPos = entry.positions.find((p) => p.side === "short");
+    const loan: LoanRow | null = entry.loan
+      ? {
+          pool: entry.loan.pool,
+          poolName: blendPoolName(entry.loan.pool),
+          collateral: entry.loan.collateral,
+          collateralAmount: entry.loan.collateralAmount,
+          debt: entry.loan.debt,
+          cFactor: entry.loan.cFactor,
+          lFactor: entry.loan.lFactor,
+          healthFeed: this.latestTick ? loanHealth(entry.loan, this.latestTick.price) : null,
+          healthBlend: this.blendOracleXlmPrice
+            ? loanHealth(entry.loan, this.blendOracleXlmPrice)
+            : null,
+          borrowAprPct: this.poolRates.get(entry.loan.pool)?.borrowAprPct ?? null,
+          triggerHealth: DEFAULT_HEDGE_TRIGGER_HEALTH,
+          releaseHealth: DEFAULT_HEDGE_RELEASE_HEALTH,
+          collateralDeltaUsdc: this.latestTick
+            ? collateralValueUsdc(entry.loan.collateralAmount, this.latestTick.price)
+            : null,
+          hedgeShortNotional: shortPos?.notional ?? parseTokenAmount(0n),
+        }
+      : null;
+
+    return {
+      enabled,
+      refinancerEnabled: enabled && Boolean(refinancerVenue),
+      allowedPools,
+      refinancer: refinancerVenue?.receiver ?? null,
+      liquidUsdc: idle,
+      idleSupplies,
+      totalIdleSupplied,
+      loan,
     };
   }
 
@@ -554,12 +705,16 @@ export class AgentEngine {
       const mode = adapter ? adapter.mode : entry.mandate.mode;
       const lifecycle = adapter ? adapter.lifecycle : entry.mandate.lifecycle;
       const idle = adapter ? adapter.idleBalance : entry.idleBalance;
+      const idleSupplies = adapter ? adapter.idleSupplies : entry.idleSupplies;
+      const loan = adapter ? adapter.loan : entry.loan;
       const unwindable = adapter ? this.computePaperUnwindable(entry) : entry.unwindable;
 
       const equity = this.latestTick
-        ? computeEquity(idle, entry.positions, this.latestTick)
+        ? computeEquity(idle, entry.positions, this.latestTick, { idleSupplies, loan })
         : parseTokenAmount(
-            idle + entry.positions.reduce((acc, p) => acc + p.margin, 0n),
+            idle +
+              idleSupplies.reduce((acc, s) => acc + s.amount, 0n) +
+              entry.positions.reduce((acc, p) => acc + p.margin, 0n),
           );
       const pnl =
         entry.config.armedAtEquity !== null
@@ -610,6 +765,7 @@ export class AgentEngine {
           sending: entry.heartbeatSending,
         },
         agentRunning: entry.runner !== null,
+        lending: this.buildLendingView(entry, idle),
       });
     }
 
@@ -728,8 +884,20 @@ export class AgentEngine {
       form.expiresAtLedger !== undefined
         ? form.expiresAtLedger
         : currentLedger + (form.expiresInLedgers ?? 17_280);
+    const includeLending = form.includeLending ?? this.runMode === "live";
+    const includeRefinancer = form.includeRefinancer ?? (includeLending && this.runMode === "live");
+    const venues: Venue[] = [this.venue];
+    if (includeLending) {
+      venues.push(
+        { kind: "lending", pool: BLEND_V2_POOL },
+        { kind: "lending", pool: BLEND_V2_1_POOL },
+      );
+      if (includeRefinancer) {
+        venues.push({ kind: "refinancer", receiver: PORTAGE_TESTNET_RECEIVER });
+      }
+    }
     return {
-      venues: [this.venue],
+      venues,
       maxOrderNotional: form.maxOrderNotional,
       maxPositionNotional: form.maxPositionNotional,
       maxLeverageBps: form.maxLeverageBps,
@@ -776,6 +944,8 @@ export class AgentEngine {
       config,
       mandate,
       idleBalance,
+      idleSupplies: [],
+      loan: null,
       positions,
       unwindable,
       client,
@@ -827,9 +997,15 @@ export class AgentEngine {
 
     if (to === "Normal") {
       const idle = entry.simAdapter ? entry.simAdapter.idleBalance : entry.idleBalance;
+      const idleSupplies = entry.simAdapter ? entry.simAdapter.idleSupplies : entry.idleSupplies;
+      const loan = entry.simAdapter ? entry.simAdapter.loan : entry.loan;
       const equity = this.latestTick
-        ? computeEquity(idle, entry.positions, this.latestTick)
-        : parseTokenAmount(idle + entry.positions.reduce((a, p) => a + p.margin, 0n));
+        ? computeEquity(idle, entry.positions, this.latestTick, { idleSupplies, loan })
+        : parseTokenAmount(
+            idle +
+              idleSupplies.reduce((a, s) => a + s.amount, 0n) +
+              entry.positions.reduce((a, p) => a + p.margin, 0n),
+          );
       entry.config = {
         ...entry.config,
         armedAtEquity: equity,
@@ -913,6 +1089,56 @@ export class AgentEngine {
         return {
           op: entry.client!.buildKillOp(),
           label: "owner kill()",
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            await this.refreshLiveState();
+          },
+        };
+      },
+      "open-loan": (a) => {
+        const entry = this.requireMandate(a.mandateId);
+        return {
+          op: entry.client!.buildOpenLoanOp(
+            a.pool,
+            TESTNET_XLM_SAC,
+            a.collateralAmount,
+            a.borrowAmount,
+          ),
+          label: `open_loan ${(Number(a.collateralAmount) / 1e7).toFixed(0)} XLM / ${(Number(a.borrowAmount) / 1e7).toFixed(2)} USDC`,
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            if (this.latestTick) {
+              const cashFlow = collateralValueUsdc(a.collateralAmount, this.latestTick.price);
+              await this.onDepositConfirmed(a.mandateId, cashFlow);
+            } else {
+              await this.refreshLiveState();
+            }
+          },
+        };
+      },
+      "close-loan": (a) => {
+        const entry = this.requireMandate(a.mandateId);
+        const priorLoan = entry.loan;
+        return {
+          op: entry.client!.buildCloseLoanOp(a.topUp),
+          label: `close_loan (top_up ${(Number(a.topUp) / 1e7).toFixed(2)} USDC)`,
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            if (priorLoan && this.latestTick) {
+              const collatVal = collateralValueUsdc(priorLoan.collateralAmount, this.latestTick.price);
+              const netCashFlow = parseTokenAmount(a.topUp - collatVal);
+              await this.onDepositConfirmed(a.mandateId, netCashFlow);
+            } else {
+              await this.refreshLiveState();
+            }
+          },
+        };
+      },
+      "recall-idle": (a, ctx) => {
+        const entry = this.requireMandate(a.mandateId);
+        return {
+          op: entry.client!.buildRecallIdleOp(ctx.ownerAddress, a.pool, a.amount),
+          label: `recall_idle (${a.amount === "all" ? "all" : `${(Number(a.amount) / 1e7).toFixed(2)} USDC`})`,
           mandateId: a.mandateId,
           onConfirmed: async () => {
             await this.refreshLiveState();
@@ -1029,6 +1255,8 @@ export class AgentEngine {
           config,
           mandate,
           idleBalance: parseTokenAmount(0n),
+          idleSupplies: [],
+          loan: null,
           positions: [],
           unwindable: null,
           simAdapter,
@@ -1112,7 +1340,124 @@ export class AgentEngine {
         this.emitState();
         return { status: "submitted", tx, mandateId: action.mandateId };
       }
+      case "open-loan":
+      case "close-loan":
+      case "recall-idle":
+        throw new Error(
+          `Lending action '${action.kind}' is only available in live mode with Blend testnet venues`,
+        );
     }
+  }
+
+  async getRefinancePlan(
+    mandateId: ContractId,
+    toPoolArg?: ContractId,
+  ): Promise<RefinancePlanView> {
+    if (this.runMode !== "live" || !this.stellar) {
+      throw new Error("Refinance plan is only available in live mode on Stellar Testnet");
+    }
+    const entry = this.requireMandate(mandateId);
+    const stellar = this.stellar;
+    const usdc = parseContractId(this.deployment.token);
+    const { closeTime } = await stellar.latestLedger();
+    const loan = await readMandateLoanSnapshot(stellar, entry.client!, usdc, closeTime);
+    if (!loan) {
+      throw new Error(`Mandate ${mandateId} has no active Blend loan to refinance`);
+    }
+
+    const fromPool = loan.pool;
+    const toPool = toPoolArg ?? (fromPool === BLEND_V2_POOL ? BLEND_V2_1_POOL : BLEND_V2_POOL);
+    const refinancerVenue = entry.mandate.limits.venues.find(
+      (v): v is Extract<Venue, { kind: "refinancer" }> => v.kind === "refinancer",
+    );
+    const receiver = refinancerVenue?.receiver ?? PORTAGE_TESTNET_RECEIVER;
+
+    const [srcDebtRes, dstDebtRes, dstCollatRes, blendXlmPx, tick] = await Promise.all([
+      readBlendReserve(stellar, fromPool, usdc),
+      readBlendReserve(stellar, toPool, usdc),
+      readBlendReserve(stellar, toPool, loan.collateral),
+      readBlendOraclePrice18(stellar, BLEND_TESTNET_ORACLE, loan.collateral),
+      this.latestTick ? Promise.resolve(this.latestTick) : fetchLiveXlmPrice(this.venue.feedId),
+    ]);
+
+    const plan = buildRefinancePlan({
+      fromPool,
+      toPool,
+      receiver,
+      loan,
+      sourceDebtReserve: srcDebtRes,
+      destDebtReserve: dstDebtRes,
+      destCollateralReserve: dstCollatRes,
+      feedPrice18: tick.price,
+      blendOraclePrice18: blendXlmPx,
+    });
+
+    const toPoolAllowed = entry.mandate.limits.venues.some(
+      (v) => v.kind === "lending" && v.pool === toPool,
+    );
+    const receiverAllowed = Boolean(refinancerVenue);
+    let canExecute = true;
+    let reason: string | undefined;
+    if (!plan.supportedRoute) {
+      canExecute = false;
+      reason = "Portage receiver supports Blend TestnetV2 -> TestnetV2.1 only";
+    } else if (!toPoolAllowed || !receiverAllowed) {
+      canExecute = false;
+      reason = "Mandate limits do not allow destination pool and Portage refinancer";
+    } else if (entry.mandate.lifecycle !== "Active" || entry.mandate.mode !== "Normal") {
+      canExecute = false;
+      reason = `Mandate must be Active and Normal (currently ${entry.mandate.lifecycle}/${entry.mandate.mode})`;
+    }
+
+    return {
+      mandateId,
+      fromPool: plan.fromPool,
+      fromPoolName: blendPoolName(plan.fromPool),
+      toPool: plan.toPool,
+      toPoolName: blendPoolName(plan.toPool),
+      receiver: plan.receiver,
+      supportedRoute: plan.supportedRoute,
+      collateralAsset: plan.collateralAsset,
+      collateralAmount: plan.collateralAmount,
+      debtAmount: plan.debtAmount,
+      sourceBorrowAprPct: apr7ToPercent(plan.sourceBorrowApr7),
+      destBorrowAprPct: apr7ToPercent(plan.destBorrowApr7),
+      aprDeltaBps: plan.aprDeltaBps,
+      destinationCostsMore: plan.destinationCostsMore,
+      healthFeed: plan.healthFeed,
+      healthBlend: plan.healthBlend,
+      canExecute,
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  async refinanceLoan(
+    mandateId: ContractId,
+    toPoolArg?: ContractId,
+    receiverArg?: ContractId,
+  ): Promise<{ tx: TxRecord; state: ConsoleState }> {
+    if (this.runMode !== "live" || !this.stellar || !this.agentSigner) {
+      throw new Error("Refinance execution is only available in live mode");
+    }
+    const entry = this.requireMandate(mandateId);
+    const toPool = toPoolArg ?? BLEND_V2_1_POOL;
+    const receiver = receiverArg ?? PORTAGE_TESTNET_RECEIVER;
+    const res = await entry.client!.refinance(this.agentSigner, toPool, receiver);
+    const tx: TxRecord = {
+      at: nowUnix(),
+      mandateId,
+      label: `refinance -> ${blendPoolName(toPool)}`,
+      hash: res.txHash,
+      status: res.status,
+      ...(res.error ? { error: res.error } : {}),
+      explorerUrl: txExplorerUrl(res.txHash),
+    };
+    this.recordTx(tx);
+    await this.refreshLiveState();
+    if (res.status !== "SUCCESS") {
+      throw new Error(`Refinance failed: ${res.error ?? res.txHash}`);
+    }
+    return { tx, state: this.getState() };
   }
 
   private requireMandate(mandateId: ContractId): ManagedMandate {
@@ -1394,8 +1739,12 @@ export class AgentEngine {
         perp: null,
         tick,
         positions: entry.positions,
-        equity: computeEquity(entry.idleBalance, entry.positions, tick),
+        equity: computeEquity(entry.idleBalance, entry.positions, tick, {
+          idleSupplies: entry.idleSupplies,
+          loan: entry.loan,
+        }),
         mode: entry.mandate.mode,
+        loan: entry.loan,
       },
       intent: {
         kind: "open",
