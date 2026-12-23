@@ -22,6 +22,7 @@ import {
   createEphemeralSigner,
   defaultPerpVenueFromDeployment,
   fetchLiveXlmPrice,
+  hedgeCoveragePct,
   fundFriendbot,
   loadDeploymentRecord,
   loadReportSignerSeed,
@@ -257,13 +258,13 @@ async function main(): Promise<void> {
   // Step 3: Hedge open via the agent Runner under labelled `crash` scenario
   // ---------------------------------------------------------------------------
   console.log("\n--- Step 3: Hedge open (Runner + hedge strategy + crash scenario) ---");
-  const loanMandate = await deployFreshMandate("day6", 20n, 40n);
+  const loanMandate = await deployFreshMandate("day6", 100n, 100n);
   txs.day6Step3Deploy = loanMandate.txHash;
 
-  // Deposit 10 USDC cushion so Step 5 unwind has plenty to cover debt + interest + bounty.
-  const dep3 = await loanMandate.client.deposit(owner, parseTokenAmount(10n * STROOPS));
+  // The hedge fills at the scenario price and unwinds at the live one, so the deposit absorbs that loss.
+  const dep3 = await loanMandate.client.deposit(owner, parseTokenAmount(25n * STROOPS));
   assert(dep3.status === "SUCCESS", `step3 deposit failed: ${dep3.error}`);
-  await verifyTxSuccess(stellar, dep3.txHash, "step3 deposit 10 USDC cushion");
+  await verifyTxSuccess(stellar, dep3.txHash, "step3 deposit 25 USDC");
   txs.day6Step3Deposit = dep3.txHash;
 
   const arm3 = await loanMandate.client.setMode(owner, "Normal");
@@ -336,6 +337,10 @@ async function main(): Promise<void> {
   console.log(
     `  Zenex short hedge: notional=${fmtUsdc(shortPos3.notional)} margin=${fmtUsdc(shortPos3.margin)} unlocksAt=${shortPos3.unlocksAt}`,
   );
+
+  const covered3 = hedgeCoveragePct(loanAfterOpen, shortPos3);
+  console.log(`  Hedge covers ${covered3.toFixed(1)}% of the collateral's XLM`);
+  assert(covered3 >= 95 && covered3 <= 105, `hedge covers ${covered3}% of collateral, expected ~100%`);
 
   // ---------------------------------------------------------------------------
   // Step 4: Refinance V2 -> V2.1 via Portage receiver
@@ -494,6 +499,33 @@ async function main(): Promise<void> {
   assert(ownerUsdcDelta > 0n, `expected positive USDC returned to owner, got ${ownerUsdcDelta}`);
   assert(bountyPaid === 1_000_000n, `expected 0.1 USDC bounty, got ${bountyPaid}`);
 
+  // ---------------------------------------------------------------------------
+  // Step 6: Owner closes a loan whose borrowed USDC is supplied as idle margin
+  // ---------------------------------------------------------------------------
+  console.log("\n--- Step 6: close_loan pulls supplied USDC back ---");
+  const closing = await deployFreshMandate("day6Close", 20n, 40n);
+  const steps6: readonly [string, () => ReturnType<typeof closing.client.closeLoan>][] = [
+    ["deposit", () => closing.client.deposit(owner, parseTokenAmount(2n * STROOPS))],
+    ["arm", () => closing.client.setMode(owner, "Normal")],
+    ["openLoan", () => closing.client.openLoan(
+      owner, BLEND_V2_POOL, TESTNET_XLM_SAC,
+      parseTokenAmount(800n * STROOPS), parseTokenAmount(55n * STROOPS),
+    )],
+    ["supplyIdle", () => closing.client.supplyIdle(agent, BLEND_V2_POOL, parseTokenAmount(56n * STROOPS))],
+    ["closeLoan", () => closing.client.closeLoan(owner, parseTokenAmount(0n))],
+  ];
+  for (const [name, run] of steps6) {
+    const res = await run();
+    assert(res.status === "SUCCESS", `step6 ${name} failed: ${res.error}`);
+    await verifyTxSuccess(stellar, res.txHash, `step6 ${name}`);
+    txs[`day6Step6${name[0]!.toUpperCase()}${name.slice(1)}`] = res.txHash;
+  }
+  assert((await closing.client.loan()) === null, "expected no loan after close_loan");
+  const kill6 = await closing.client.kill(owner);
+  assert(kill6.status === "SUCCESS", `step6 kill failed: ${kill6.error}`);
+  const unwind6 = await closing.client.unwind(owner, new Map());
+  assert(unwind6.status === "SUCCESS", `step6 unwind failed: ${unwind6.error}`);
+
   // Clean up Mandate 1 (Step 1-2) so deployer recovers its 15 USDC as well.
   console.log("\n--- Cleanup: unwind Step 1-2 Mandate ---");
   for (let i = 0; i < 15; i++) {
@@ -531,7 +563,7 @@ async function main(): Promise<void> {
   };
   writeFileSync(deploymentsPath, `${JSON.stringify(rawDeploy, null, 2)}\n`, "utf8");
   console.log(`\nUpdated ${deploymentsPath} with day6 instances and tx hashes.`);
-  console.log("=== ALL 5 LENDING GATE STEPS PASSED ===");
+  console.log("=== ALL 6 LENDING GATE STEPS PASSED ===");
 }
 
 main().catch((err) => {
