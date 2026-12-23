@@ -28,6 +28,7 @@ import {
   buildRefinancePlan,
   evaluateIdlePolicy,
   loanHealth,
+  recallForReduce,
   loanHealth7,
   loanNetValueUsdc,
 } from "./lending.js";
@@ -438,5 +439,19 @@ describe("lending equity, health math, idle policy, verdict, refinance plan, and
     });
     expect(sink.records[1]?.verdict).toEqual({ kind: "allowed" });
     expect(sink.records[1]?.outcome.kind).toBe("simulated");
+  });
+});
+
+describe("recallForReduce", () => {
+  const FEE = parseTokenAmount(100_000n);
+  const supply = (amount: bigint) => [{ pool: BLEND_V2_POOL, amount: parseTokenAmount(amount) }];
+
+  it("recalls the liquid buffer only when the exec fee is not covered", () => {
+    expect(recallForReduce(parseTokenAmount(0n), supply(42_480_000n), FEE)?.intent).toEqual({
+      kind: "recall-idle", pool: BLEND_V2_POOL, amount: 10_000_000n,
+    });
+    expect(recallForReduce(parseTokenAmount(0n), supply(5_000_000n), FEE)?.intent.amount).toBe(5_000_000n);
+    expect(recallForReduce(FEE, supply(42_480_000n), FEE)).toBeNull();
+    expect(recallForReduce(parseTokenAmount(0n), [], FEE)).toBeNull();
   });
 });

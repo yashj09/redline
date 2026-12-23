@@ -8,6 +8,7 @@ import {
 import {
   parseTokenAmount,
   type ContractId,
+  type IdleSupply,
   type Intent,
   type LoanSnapshot,
   type Mandate,
@@ -72,6 +73,11 @@ export interface IdlePolicyDecision {
   readonly rationale: string;
 }
 
+export interface IdleRecallDecision {
+  readonly intent: Extract<Intent, { kind: "recall-idle" }>;
+  readonly rationale: string;
+}
+
 export function evaluateIdlePolicy(
   mandate: Mandate,
   obs: Observation,
@@ -106,6 +112,22 @@ export function evaluateIdlePolicy(
       amount: parseTokenAmount(excess),
     },
     rationale: `supply ${(Number(excess) / 1e7).toFixed(2)} USDC idle margin to ${pool.slice(0, 6)}… (buffer ${(Number(buffer) / 1e7).toFixed(2)} USDC)`,
+  };
+}
+
+/** A decrease escrows an exec fee, so a drained Mandate must bring some supply home before it can close. */
+export function recallForReduce(
+  idleBalance: TokenAmount,
+  idleSupplies: readonly IdleSupply[],
+  execFee: TokenAmount,
+): IdleRecallDecision | null {
+  if (idleBalance >= execFee) return null;
+  const source = idleSupplies.find((s) => idleBalance + s.amount >= execFee);
+  if (!source) return null;
+  const amount = source.amount < IDLE_LIQUID_BUFFER ? source.amount : IDLE_LIQUID_BUFFER;
+  return {
+    intent: { kind: "recall-idle", pool: source.pool, amount },
+    rationale: `recall ${(Number(amount) / 1e7).toFixed(2)} USDC to pay the exec fee before closing`,
   };
 }
 

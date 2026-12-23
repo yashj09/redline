@@ -1,6 +1,6 @@
 import { MARKET_CONTEXT_SOURCES } from "./market-context.js";
 import { readMandateIdleSupplies, readMandateLoanSnapshot } from "./blend.js";
-import { evaluateIdlePolicy } from "./lending.js";
+import { evaluateIdlePolicy, recallForReduce } from "./lending.js";
 import {
   RUN_MODES,
   parseUnixSeconds,
@@ -56,6 +56,7 @@ import {
   computeEquity,
   createVenueAdapter,
   SimulatedVenueAdapter,
+  ZENEX_DEFAULT_EXEC_FEE,
   type SignedReportRecord,
 } from "./venues/index.js";
 
@@ -616,6 +617,16 @@ export class Runner<S> {
         if (bestIdle) {
           actionIntent = { ...openIntent, fundFrom: bestIdle.pool };
         }
+      }
+    }
+
+    if (actionIntent.kind === "reduce") {
+      const recall = recallForReduce(
+        snapshot.idleBalance, snapshot.idleSupplies ?? [], ZENEX_DEFAULT_EXEC_FEE,
+      );
+      if (recall) {
+        actionIntent = recall.intent;
+        actionRationale = `${recall.rationale}; next: ${stratOut.rationale}`;
       }
     }
 
