@@ -45,6 +45,7 @@ import {
   contractExplorerUrl,
   formatUsdc,
   formatXlm,
+  parseTokenAmount,
   parseUsdcInputToTokenAmount,
   type ContractId,
   type RunMode,
@@ -123,6 +124,10 @@ export function LoanProtectionCard({
     setFormError(null);
     try {
       const topUp = parseUsdcInputToTokenAmount(topUpUsdc || "0");
+      if (topUp < shortfall) {
+        setFormError(`Add at least ${formatUsdc(parseTokenAmount(shortfall), 2)} to repay the full debt.`);
+        return;
+      }
       await onCloseLoan(selectedStrategy.mandateId, topUp.toString());
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Enter a valid USDC top-up amount.");
@@ -130,6 +135,8 @@ export function LoanProtectionCard({
   };
 
   const loan = lending?.loan ?? null;
+  const shortfall =
+    loan && lending ? loan.debt - lending.liquidUsdc - lending.totalIdleSupplied : 0n;
   const unprotected =
     loan !== null && selectedStrategy !== null && selectedStrategy.strategyKind !== "hedge";
   const feedHealthBelowTrigger =
@@ -258,7 +265,7 @@ export function LoanProtectionCard({
 
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="close-loan-topup">Owner USDC Top-Up (Optional)</FieldLabel>
+                <FieldLabel htmlFor="close-loan-topup">Owner USDC Top-Up</FieldLabel>
                 <InputGroup>
                   <InputGroupInput
                     id="close-loan-topup"
@@ -272,7 +279,9 @@ export function LoanProtectionCard({
                   </InputGroupAddon>
                 </InputGroup>
                 <FieldDescription>
-                  Repaid from liquid USDC, then from USDC supplied to Blend. Add a top-up if both fall short. Collateral returns straight to the owner.
+                  Repaid from liquid USDC, then from USDC supplied to Blend. Collateral returns straight to the owner.
+                  {shortfall > 0n &&
+                    ` The Mandate is ${formatUsdc(parseTokenAmount(shortfall), 2)} short, so a top-up is required. Hedge margin is not available until the hedge closes.`}
                 </FieldDescription>
               </Field>
             </FieldGroup>

@@ -87,7 +87,13 @@ export function RefinanceCard({
     } finally {
       setLoading(false);
     }
-  }, [canPlan, selectedStrategy?.mandateId, lending?.loan?.pool]);
+  }, [
+    canPlan,
+    selectedStrategy?.mandateId,
+    selectedStrategy?.mode,
+    selectedStrategy?.lifecycle,
+    lending?.loan?.pool,
+  ]);
 
   useEffect(() => {
     void loadPlan();
@@ -154,6 +160,14 @@ export function RefinanceCard({
             <AlertTitle>Plan Read Failed</AlertTitle>
             <AlertDescription>{error}</AlertDescription>
           </Alert>
+        ) : plan && !plan.supportedRoute ? (
+          <Alert>
+            <InfoIcon />
+            <AlertTitle>Loan Is On {plan.fromPoolName}</AlertTitle>
+            <AlertDescription>
+              Borrow APR is {plan.sourceBorrowAprPct.toFixed(2)}%. The Portage receiver only moves loans from TestnetV2 to TestnetV2.1, so there is no route back.
+            </AlertDescription>
+          </Alert>
         ) : plan ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -201,17 +215,7 @@ export function RefinanceCard({
               </Alert>
             )}
 
-            {!plan.supportedRoute && (
-              <Alert>
-                <InfoIcon />
-                <AlertTitle>One-Way Route</AlertTitle>
-                <AlertDescription>
-                  The deployed Portage receiver supports TestnetV2 &rarr; TestnetV2.1 only. Returning to V2 requires a separate receiver.
-                </AlertDescription>
-              </Alert>
-            )}
-
-            {plan.reason && plan.supportedRoute && (
+            {plan.reason && (
               <Alert>
                 <InfoIcon />
                 <AlertTitle>Cannot Execute Yet</AlertTitle>
@@ -241,7 +245,7 @@ export function RefinanceCard({
           </>
         )}
       </CardContent>
-      {plan && selectedStrategy && (
+      {plan?.supportedRoute && selectedStrategy && (
         <CardFooter className="flex justify-end">
           <Button
             type="button"

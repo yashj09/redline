@@ -127,7 +127,9 @@ export function IdleMarginCard({
                     <TableHead>Pool</TableHead>
                     <TableHead>Supplied</TableHead>
                     <TableHead>Supply APR</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
+                    <TableHead>
+                      <span className="sr-only">Recall</span>
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -150,7 +152,7 @@ export function IdleMarginCard({
                           </div>
                         </TableCell>
                         <TableCell className="font-mono text-xs">
-                          {formatUsdc(row.amount, 4)}
+                          {formatUsdc(row.amount, 2)}
                         </TableCell>
                         <TableCell>
                           <Badge variant="secondary">
@@ -160,19 +162,20 @@ export function IdleMarginCard({
                         <TableCell className="text-right">
                           <Button
                             type="button"
-                            size="sm"
+                            size="icon-sm"
                             variant="outline"
+                            aria-label={`Recall all USDC from ${row.poolName}`}
+                            title="Recall all"
                             disabled={
                               !hasOwner || busy || selectedStrategy.lifecycle === "Unwound"
                             }
                             onClick={() => void onRecallIdle(selectedStrategy.mandateId, row.pool)}
                           >
                             {isRecalling ? (
-                              <Spinner data-icon="inline-start" />
+                              <Spinner />
                             ) : (
-                              <ArrowDownToLineIcon data-icon="inline-start" />
+                              <ArrowDownToLineIcon />
                             )}
-                            Recall All
                           </Button>
                         </TableCell>
                       </TableRow>
