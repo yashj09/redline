@@ -1,5 +1,5 @@
 import { StrategyPicker } from "@/components/strategy-picker";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldPlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,10 +12,13 @@ import {
 } from "@/components/ui/card";
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel,
+  FieldLegend,
+  FieldSet,
 } from "@/components/ui/field";
 import {
   InputGroup,
@@ -24,6 +27,7 @@ import {
   InputGroupText,
 } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import type { LimitsPayload } from "@/lib/api";
 import { parseUsdcInputToTokenAmount, shortAddress, type ConsoleMeta, type StrategyOption } from "@/lib/wire";
 
@@ -143,6 +147,17 @@ export function MandateSetupCard({
   const selected = options.find(option => option.id === strategyKind);
   const [values, setValues] = useState<FormValues>(DEFAULT_FORM);
   const [errors, setErrors] = useState<FormErrors>({});
+  const isLive = meta?.runMode === "live";
+  const [includeLending, setIncludeLending] = useState(isLive);
+  const [includeRefinancer, setIncludeRefinancer] = useState(isLive);
+
+  useEffect(() => {
+    if (meta) {
+      const live = meta.runMode === "live";
+      setIncludeLending(live);
+      setIncludeRefinancer(live);
+    }
+  }, [meta?.runMode]);
 
   const update = (key: keyof FormValues, value: string) => {
     setValues((prev) => ({ ...prev, [key]: value }));
@@ -155,7 +170,16 @@ export function MandateSetupCard({
     const result = validateForm(values);
     setErrors(result.errors);
     if (!result.limits) return;
-    await onDeploy(result.limits, includeDeposit ? (result.depositStroops ?? null) : null, strategyKind);
+    const limitsWithVenues: LimitsPayload = {
+      ...result.limits,
+      includeLending,
+      includeRefinancer: includeLending && includeRefinancer,
+    };
+    await onDeploy(
+      limitsWithVenues,
+      includeDeposit ? (result.depositStroops ?? null) : null,
+      strategyKind,
+    );
   };
 
   return (
@@ -342,6 +366,43 @@ export function MandateSetupCard({
             <FieldDescription>Peak-to-trough trip from arm equity.</FieldDescription>
             {errors.maxDrawdownPct && <FieldError>{errors.maxDrawdownPct}</FieldError>}
           </Field>
+
+          <FieldSet className="col-span-full">
+            <FieldLegend variant="label">Lending &amp; Refinance Venues</FieldLegend>
+            <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field orientation="horizontal" data-disabled={busy}>
+                <FieldContent>
+                  <FieldLabel htmlFor="mandate-lending">Allow Blend Pools (V2 &amp; V2.1)</FieldLabel>
+                  <FieldDescription>
+                    Enables idle USDC yield and Mandate-owned XLM/USDC loans.
+                  </FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="mandate-lending"
+                  checked={includeLending}
+                  disabled={busy}
+                  onCheckedChange={(checked) => {
+                    setIncludeLending(checked);
+                    if (!checked) setIncludeRefinancer(false);
+                  }}
+                />
+              </Field>
+              <Field orientation="horizontal" data-disabled={busy || !includeLending}>
+                <FieldContent>
+                  <FieldLabel htmlFor="mandate-refinancer">Allow Portage Refinancer</FieldLabel>
+                  <FieldDescription>
+                    Enables single-tx flash-loan migration from Blend V2 to V2.1.
+                  </FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="mandate-refinancer"
+                  checked={includeLending && includeRefinancer}
+                  disabled={busy || !includeLending}
+                  onCheckedChange={setIncludeRefinancer}
+                />
+              </Field>
+            </FieldGroup>
+          </FieldSet>
         </FieldGroup>
       </CardContent>
       <CardFooter className="flex flex-wrap items-center justify-between gap-3">

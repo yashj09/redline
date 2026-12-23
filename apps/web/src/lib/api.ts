@@ -4,6 +4,7 @@ import {
   parseConsoleState,
   parseContractId,
   parseDecisionView,
+  parseRefinancePlan,
   parseTxRecord,
   parseStrategyOption,
   parseUnwindResult,
@@ -12,6 +13,7 @@ import {
   type ContractId,
   type DecisionView,
   type Mode,
+  type RefinancePlanView,
   type TxRecord,
   type UnwindResult,
 } from "./wire";
@@ -85,13 +87,29 @@ export interface LimitsPayload {
   readonly unwindBounty: string;
   readonly maxDailyLoss: string;
   readonly maxDrawdownBps: number;
+  readonly includeLending?: boolean;
+  readonly includeRefinancer?: boolean;
 }
 
 export type OwnerActionPayload =
   | { readonly kind: "deploy"; readonly strategyKind: string; readonly limits: LimitsPayload }
   | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: string }
   | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
-  | { readonly kind: "kill"; readonly mandateId: ContractId };
+  | { readonly kind: "kill"; readonly mandateId: ContractId }
+  | {
+      readonly kind: "open-loan";
+      readonly mandateId: ContractId;
+      readonly pool: ContractId;
+      readonly collateralAmount: string;
+      readonly borrowAmount: string;
+    }
+  | { readonly kind: "close-loan"; readonly mandateId: ContractId; readonly topUp: string }
+  | {
+      readonly kind: "recall-idle";
+      readonly mandateId: ContractId;
+      readonly pool: ContractId;
+      readonly amount: string | "all";
+    };
 
 interface RawOwnerActionResponse {
   status: "submitted" | "needs-signature";
@@ -199,4 +217,33 @@ export async function setStrategyApi(mandateId: ContractId, strategyKind: string
     method: "POST", body: JSON.stringify({ mandateId, strategyKind }),
   });
   return parseConsoleState(result.state);
+}
+
+export async function fetchRefinancePlan(
+  mandateId: ContractId,
+  toPool?: ContractId,
+): Promise<RefinancePlanView> {
+  const params = new URLSearchParams({ mandate: mandateId });
+  if (toPool) params.set("toPool", toPool);
+  const raw = await requestJson<unknown>(`/api/lending/refinance-plan?${params.toString()}`);
+  return parseRefinancePlan(raw);
+}
+
+export async function executeRefinanceApi(
+  mandateId: ContractId,
+  toPool?: ContractId,
+  receiver?: ContractId,
+): Promise<{ tx: TxRecord; state: ConsoleState }> {
+  const raw = await requestJson<{ tx: unknown; state: unknown }>("/api/agent/refinance", {
+    method: "POST",
+    body: JSON.stringify({
+      mandateId,
+      ...(toPool ? { toPool } : {}),
+      ...(receiver ? { receiver } : {}),
+    }),
+  });
+  return {
+    tx: parseTxRecord(raw.tx),
+    state: parseConsoleState(raw.state),
+  };
 }

@@ -56,6 +56,62 @@ export function parseStrategyOption(raw: unknown): StrategyOption {
   };
 }
 
+export interface IdleSupplyRow {
+  readonly pool: ContractId;
+  readonly poolName: string;
+  readonly amount: TokenAmount;
+  readonly supplyAprPct: number | null;
+}
+
+export interface LoanRow {
+  readonly pool: ContractId;
+  readonly poolName: string;
+  readonly collateral: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debt: TokenAmount;
+  readonly cFactor: number;
+  readonly lFactor: number;
+  readonly healthFeed: number | null;
+  readonly healthBlend: number | null;
+  readonly borrowAprPct: number | null;
+  readonly triggerHealth: number;
+  readonly releaseHealth: number;
+  readonly collateralDeltaUsdc: TokenAmount | null;
+  readonly hedgeShortNotional: TokenAmount;
+}
+
+export interface LendingView {
+  readonly enabled: boolean;
+  readonly refinancerEnabled: boolean;
+  readonly allowedPools: readonly { readonly id: ContractId; readonly name: string }[];
+  readonly refinancer: ContractId | null;
+  readonly liquidUsdc: TokenAmount;
+  readonly idleSupplies: readonly IdleSupplyRow[];
+  readonly totalIdleSupplied: TokenAmount;
+  readonly loan: LoanRow | null;
+}
+
+export interface RefinancePlanView {
+  readonly mandateId: ContractId;
+  readonly fromPool: ContractId;
+  readonly fromPoolName: string;
+  readonly toPool: ContractId;
+  readonly toPoolName: string;
+  readonly receiver: ContractId;
+  readonly supportedRoute: boolean;
+  readonly collateralAsset: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debtAmount: TokenAmount;
+  readonly sourceBorrowAprPct: number;
+  readonly destBorrowAprPct: number;
+  readonly aprDeltaBps: number;
+  readonly destinationCostsMore: boolean;
+  readonly healthFeed: { readonly before: number; readonly after: number };
+  readonly healthBlend: { readonly before: number; readonly after: number };
+  readonly canExecute: boolean;
+  readonly reason?: string;
+}
+
 export interface StrategyRow {
   readonly strategyKind: string;
   readonly mandateId: ContractId;
@@ -70,6 +126,7 @@ export interface StrategyRow {
   readonly health: StrategyHealth;
   readonly heartbeat: HeartbeatView;
   readonly agentRunning: boolean;
+  readonly lending: LendingView;
 }
 
 export interface FeedView {
@@ -109,6 +166,9 @@ export interface ConsoleMeta {
   readonly agentAddress: AccountId;
   readonly ownerUsdcBalance: TokenAmount | null;
   readonly currentLedger: number;
+  readonly lendingPools: readonly { readonly id: ContractId; readonly name: string }[];
+  readonly refinancer: ContractId | null;
+  readonly collateralAsset: ContractId | null;
 }
 
 export interface DecisionView {
@@ -309,6 +369,98 @@ function parsePositionRow(raw: unknown): PositionRow {
   };
 }
 
+function parseLendingView(raw: unknown): LendingView {
+  if (!raw || typeof raw !== "object") {
+    return {
+      enabled: false,
+      refinancerEnabled: false,
+      allowedPools: [],
+      refinancer: null,
+      liquidUsdc: parseTokenAmount("0"),
+      idleSupplies: [],
+      totalIdleSupplied: parseTokenAmount("0"),
+      loan: null,
+    };
+  }
+  const obj = asRecord(raw, "LendingView");
+  const allowedPools = Array.isArray(obj.allowedPools)
+    ? obj.allowedPools.map((p) => {
+        const rec = asRecord(p, "LendingPool");
+        return { id: parseContractId(rec.id), name: String(rec.name ?? "") };
+      })
+    : [];
+  const idleSupplies: IdleSupplyRow[] = Array.isArray(obj.idleSupplies)
+    ? obj.idleSupplies.map((s) => {
+        const rec = asRecord(s, "IdleSupplyRow");
+        return {
+          pool: parseContractId(rec.pool),
+          poolName: String(rec.poolName ?? ""),
+          amount: parseTokenAmount(rec.amount),
+          supplyAprPct: typeof rec.supplyAprPct === "number" ? rec.supplyAprPct : null,
+        };
+      })
+    : [];
+  let loan: LoanRow | null = null;
+  if (obj.loan && typeof obj.loan === "object") {
+    const l = asRecord(obj.loan, "LoanRow");
+    loan = {
+      pool: parseContractId(l.pool),
+      poolName: String(l.poolName ?? ""),
+      collateral: parseContractId(l.collateral),
+      collateralAmount: parseTokenAmount(l.collateralAmount),
+      debt: parseTokenAmount(l.debt),
+      cFactor: Number(l.cFactor ?? 0),
+      lFactor: Number(l.lFactor ?? 0),
+      healthFeed: typeof l.healthFeed === "number" ? l.healthFeed : null,
+      healthBlend: typeof l.healthBlend === "number" ? l.healthBlend : null,
+      borrowAprPct: typeof l.borrowAprPct === "number" ? l.borrowAprPct : null,
+      triggerHealth: Number(l.triggerHealth ?? 1.35),
+      releaseHealth: Number(l.releaseHealth ?? 1.5),
+      collateralDeltaUsdc:
+        l.collateralDeltaUsdc !== null && l.collateralDeltaUsdc !== undefined
+          ? parseTokenAmount(l.collateralDeltaUsdc)
+          : null,
+      hedgeShortNotional: parseTokenAmount(l.hedgeShortNotional ?? "0"),
+    };
+  }
+  return {
+    enabled: Boolean(obj.enabled),
+    refinancerEnabled: Boolean(obj.refinancerEnabled),
+    allowedPools,
+    refinancer: typeof obj.refinancer === "string" ? parseContractId(obj.refinancer) : null,
+    liquidUsdc: parseTokenAmount(obj.liquidUsdc ?? "0"),
+    idleSupplies,
+    totalIdleSupplied: parseTokenAmount(obj.totalIdleSupplied ?? "0"),
+    loan,
+  };
+}
+
+export function parseRefinancePlan(raw: unknown): RefinancePlanView {
+  const obj = asRecord(raw, "RefinancePlanView");
+  const hf = asRecord(obj.healthFeed, "RefinancePlanView.healthFeed");
+  const hb = asRecord(obj.healthBlend, "RefinancePlanView.healthBlend");
+  return {
+    mandateId: parseContractId(obj.mandateId),
+    fromPool: parseContractId(obj.fromPool),
+    fromPoolName: String(obj.fromPoolName ?? ""),
+    toPool: parseContractId(obj.toPool),
+    toPoolName: String(obj.toPoolName ?? ""),
+    receiver: parseContractId(obj.receiver),
+    supportedRoute: Boolean(obj.supportedRoute),
+    collateralAsset: parseContractId(obj.collateralAsset),
+    collateralAmount: parseTokenAmount(obj.collateralAmount),
+    debtAmount: parseTokenAmount(obj.debtAmount),
+    sourceBorrowAprPct: Number(obj.sourceBorrowAprPct ?? 0),
+    destBorrowAprPct: Number(obj.destBorrowAprPct ?? 0),
+    aprDeltaBps: Number(obj.aprDeltaBps ?? 0),
+    destinationCostsMore: Boolean(obj.destinationCostsMore),
+    healthFeed: { before: Number(hf.before ?? 0), after: Number(hf.after ?? 0) },
+    healthBlend: { before: Number(hb.before ?? 0), after: Number(hb.after ?? 0) },
+    canExecute: Boolean(obj.canExecute),
+    ...(typeof obj.reason === "string" ? { reason: obj.reason } : {}),
+  };
+}
+
 function parseStrategyRow(raw: unknown): StrategyRow {
   const obj = asRecord(raw, "StrategyRow");
   const hb = asRecord(obj.heartbeat, "HeartbeatView");
@@ -331,6 +483,7 @@ function parseStrategyRow(raw: unknown): StrategyRow {
       sending: Boolean(hb.sending),
     },
     agentRunning: Boolean(obj.agentRunning),
+    lending: parseLendingView(obj.lending),
   };
 }
 
@@ -377,6 +530,15 @@ export function parseConsoleMeta(raw: unknown): ConsoleMeta {
         ? parseTokenAmount(obj.ownerUsdcBalance)
         : null,
     currentLedger: Number(obj.currentLedger ?? 0),
+    lendingPools: Array.isArray(obj.lendingPools)
+      ? obj.lendingPools.map((p) => {
+          const rec = asRecord(p, "ConsoleMeta.lendingPool");
+          return { id: parseContractId(rec.id), name: String(rec.name ?? "") };
+        })
+      : [],
+    refinancer: typeof obj.refinancer === "string" ? parseContractId(obj.refinancer) : null,
+    collateralAsset:
+      typeof obj.collateralAsset === "string" ? parseContractId(obj.collateralAsset) : null,
   };
 }
 
@@ -392,11 +554,25 @@ export function parseDecisionView(raw: unknown): DecisionView {
   let intentSummary = intentKind;
   if (intentKind === "open") {
     const n = intent.notional !== undefined ? formatUsdc(parseTokenAmount(intent.notional), 2) : "";
-    intentSummary = `open ${String(intent.side ?? "")} ${n}`.trim();
+    const tag = typeof intent.fundFrom === "string" ? "open_funded" : "open";
+    intentSummary = `${tag} ${String(intent.side ?? "")} ${n}`.trim();
   } else if (intentKind === "reduce") {
     intentSummary = `reduce ${String(intent.side ?? "")} ${String(intent.notional ?? "")}`.trim();
   } else if (intentKind === "set-mode") {
     intentSummary = `set_mode(${String(intent.to ?? "")})`;
+  } else if (intentKind === "supply-idle") {
+    const a = intent.amount !== undefined ? formatUsdc(parseTokenAmount(intent.amount), 2) : "";
+    intentSummary = `supply_idle ${a}`.trim();
+  } else if (intentKind === "recall-idle") {
+    const a =
+      intent.amount === "all"
+        ? "all"
+        : intent.amount !== undefined
+          ? formatUsdc(parseTokenAmount(intent.amount), 2)
+          : "";
+    intentSummary = `recall_idle ${a}`.trim();
+  } else if (intentKind === "refinance") {
+    intentSummary = "refinance";
   }
 
   const verdictKind = verdict.kind === "blocked" ? "blocked" : "allowed";
@@ -496,6 +672,18 @@ export function tokenAmountToNumber(amount: TokenAmount): number {
 export function shortAddress(addr: string): string {
   if (addr.length <= 12) return addr;
   return `${addr.slice(0, 6)}...${addr.slice(-6)}`;
+}
+
+export function formatXlm(amount: TokenAmount, decimals = 2): string {
+  const sign = amount < 0n ? "-" : "";
+  const abs = amount < 0n ? -amount : amount;
+  const whole = abs / 10_000_000n;
+  const frac = (abs % 10_000_000n).toString().padStart(7, "0").slice(0, decimals);
+  return decimals > 0 ? `${sign}${whole}.${frac} XLM` : `${sign}${whole} XLM`;
+}
+
+export function contractExplorerUrl(contractId: ContractId): string {
+  return `https://stellar.expert/explorer/testnet/contract/${contractId}`;
 }
 
 export function txExplorerUrl(hash: TxHash): string {

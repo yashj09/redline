@@ -8,8 +8,11 @@ import {
   WalletIcon,
 } from "lucide-react";
 import { ActivityLogCard } from "@/components/activity-log-card";
+import { IdleMarginCard } from "@/components/idle-margin-card";
+import { LoanProtectionCard } from "@/components/loan-protection-card";
 import { MandateSetupCard } from "@/components/mandate-setup-card";
 import { PricePnlChartCard, type ChartPoint } from "@/components/price-pnl-chart-card";
+import { RefinanceCard } from "@/components/refinance-card";
 import { ScenarioPanelCard } from "@/components/scenario-panel-card";
 import { StrategyTableCard } from "@/components/strategy-table-card";
 import { UnwindPanelCard } from "@/components/unwind-panel-card";
@@ -22,6 +25,7 @@ import { Spinner } from "@/components/ui/spinner";
 import {
   connectWalletOwnerApi,
   createDemoOwner,
+  executeRefinanceApi,
   fetchConsoleMeta,
   fetchConsoleState,
   fetchDecisions,
@@ -75,6 +79,8 @@ export function App() {
     contractErrorCode: number | null;
   } | null>(null);
   const [lastUnwind, setLastUnwind] = useState<UnwindResult | null>(null);
+  const [lastRefinanceTx, setLastRefinanceTx] = useState<TxRecord | null>(null);
+  const [pendingRecallPool, setPendingRecallPool] = useState<ContractId | null>(null);
 
   const selectedMandateRef = useRef<ContractId | null>(null);
   selectedMandateRef.current = selectedMandateId;
@@ -347,6 +353,65 @@ export function App() {
       setState(next);
     });
 
+  const handleRecallIdle = (mandateId: ContractId, pool: ContractId) =>
+    runAction("recall-idle", async () => {
+      const ownerAddr = state?.owner?.address;
+      if (!ownerAddr) throw new Error("No owner connected.");
+      setPendingRecallPool(pool);
+      try {
+        const res = await submitOwnerAction(
+          { kind: "recall-idle", mandateId, pool, amount: "all" },
+          ownerAddr,
+        );
+        if (res.tx.status !== "SUCCESS") {
+          throw new Error(res.tx.error ?? "Recall idle failed");
+        }
+        const next = await fetchConsoleState();
+        setState(next);
+      } finally {
+        setPendingRecallPool(null);
+      }
+    });
+
+  const handleOpenLoan = (
+    mandateId: ContractId,
+    pool: ContractId,
+    collateralAmount: string,
+    borrowAmount: string,
+  ) =>
+    runAction("open-loan", async () => {
+      const ownerAddr = state?.owner?.address;
+      if (!ownerAddr) throw new Error("No owner connected.");
+      const res = await submitOwnerAction(
+        { kind: "open-loan", mandateId, pool, collateralAmount, borrowAmount },
+        ownerAddr,
+      );
+      if (res.tx.status !== "SUCCESS") {
+        throw new Error(res.tx.error ?? "Open loan failed");
+      }
+      const next = await fetchConsoleState();
+      setState(next);
+    });
+
+  const handleCloseLoan = (mandateId: ContractId, topUp: string) =>
+    runAction("close-loan", async () => {
+      const ownerAddr = state?.owner?.address;
+      if (!ownerAddr) throw new Error("No owner connected.");
+      const res = await submitOwnerAction({ kind: "close-loan", mandateId, topUp }, ownerAddr);
+      if (res.tx.status !== "SUCCESS") {
+        throw new Error(res.tx.error ?? "Close loan failed");
+      }
+      const next = await fetchConsoleState();
+      setState(next);
+    });
+
+  const handleRefinance = (mandateId: ContractId, toPool: ContractId, receiver: ContractId) =>
+    runAction("refinance", async () => {
+      const res = await executeRefinanceApi(mandateId, toPool, receiver);
+      setLastRefinanceTx(res.tx);
+      setState(res.state);
+    });
+
   const activeScenario =
     state?.feed?.source === "scenario" ? (state.feed.scenario ?? "scenario") : null;
   const isBusy = busyAction !== null;
@@ -512,6 +577,36 @@ export function App() {
               activeScenario={activeScenario}
               hasSelectedMandate={Boolean(selectedStrategy)}
             />
+
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+              <IdleMarginCard
+                runMode={state.runMode}
+                selectedStrategy={selectedStrategy}
+                hasOwner={Boolean(state.owner)}
+                busy={isBusy}
+                pendingPool={pendingRecallPool}
+                onRecallIdle={handleRecallIdle}
+              />
+              <LoanProtectionCard
+                runMode={state.runMode}
+                selectedStrategy={selectedStrategy}
+                hasOwner={Boolean(state.owner)}
+                busy={isBusy}
+                pendingAction={
+                  busyAction === "open-loan" || busyAction === "close-loan" ? busyAction : null
+                }
+                onOpenLoan={handleOpenLoan}
+                onCloseLoan={handleCloseLoan}
+              />
+              <RefinanceCard
+                runMode={state.runMode}
+                selectedStrategy={selectedStrategy}
+                busy={isBusy}
+                refinancing={busyAction === "refinance"}
+                lastRefinanceTx={lastRefinanceTx}
+                onRefinance={handleRefinance}
+              />
+            </div>
 
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               <ScenarioPanelCard
