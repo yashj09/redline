@@ -1,11 +1,19 @@
+// Blend testnet pool helpers and reserve/APR readers; APR and reserve math adapted from Portage (MIT).
 import { Asset, Contract, Keypair, xdr } from "@stellar/stellar-sdk";
 import {
   parseContractId,
+  parsePrice18,
   parseTokenAmount,
   type AccountId,
   type ContractId,
+  type IdleSupply,
+  type LoanSnapshot,
+  type Price18,
   type TokenAmount,
+  type UnixSeconds,
 } from "./domain.js";
+import type { MandateClient } from "./mandate.js";
+import { PRICE_SCALE } from "./prices/decimal.js";
 import {
   STROOPS,
   TESTNET_USDC_ASSET,
@@ -34,11 +42,247 @@ export const BLEND_TESTNET_POOLS: readonly { readonly name: string; readonly id:
   },
 ];
 
+export const BLEND_V2_POOL: ContractId = BLEND_TESTNET_POOLS[0]!.id;
+export const BLEND_V2_1_POOL: ContractId = BLEND_TESTNET_POOLS[1]!.id;
+export const PORTAGE_TESTNET_RECEIVER: ContractId = parseContractId(
+  "CA7YTCXKAXSJKL6LZFNH3R35EONDH2PO2PJXYCP42OIQM2YSZ52MII6E",
+);
+export const BLEND_TESTNET_ORACLE: ContractId = parseContractId(
+  "CAZOKR2Y5E2OSWSIBRVZMJ47RUTQPIGVWSAQ2UISGAVC46XKPGDG5PKI",
+);
+
+export const BLEND_REQUEST_SUPPLY = 0;
+export const BLEND_REQUEST_WITHDRAW = 1;
 export const BLEND_REQUEST_SUPPLY_COLLATERAL = 2;
+export const BLEND_REQUEST_WITHDRAW_COLLATERAL = 3;
 export const BLEND_REQUEST_BORROW = 4;
+export const BLEND_REQUEST_REPAY = 5;
 
 const RATE_SCALAR = 1_000_000_000_000n; // 1e12
 const FACTOR_SCALAR = 10_000_000n; // 1e7
+
+export interface BlendReserveConfig {
+  readonly index: number;
+  readonly enabled: boolean;
+  readonly c_factor: number;
+  readonly l_factor: number;
+  readonly util: number;
+  readonly max_util?: number;
+  readonly r_base: number;
+  readonly r_one: number;
+  readonly r_two: number;
+  readonly r_three: number;
+}
+
+export interface BlendReserveData {
+  readonly b_rate: bigint;
+  readonly d_rate: bigint;
+  readonly b_supply: bigint;
+  readonly d_supply: bigint;
+  readonly ir_mod: bigint;
+}
+
+export interface BlendReserve {
+  readonly asset: ContractId;
+  readonly scalar: bigint;
+  readonly config: BlendReserveConfig;
+  readonly data: BlendReserveData;
+}
+
+export interface BlendPoolConfig {
+  readonly oracle: ContractId;
+  readonly status: number;
+  readonly backstopRate: bigint;
+}
+
+export interface BlendPoolPositions {
+  readonly supply: Readonly<Record<number, bigint>>;
+  readonly collateral: Readonly<Record<number, bigint>>;
+  readonly liabilities: Readonly<Record<number, bigint>>;
+}
+
+function ceilDiv(n: bigint, d: bigint): bigint {
+  return (n + d - 1n) / d;
+}
+
+export function blendUtilization(reserve: Pick<BlendReserve, "data">): bigint {
+  const supply = (reserve.data.b_supply * reserve.data.b_rate) / RATE_SCALAR;
+  const borrowed = ceilDiv(reserve.data.d_supply * reserve.data.d_rate, RATE_SCALAR);
+  if (borrowed === 0n) return 0n;
+  if (borrowed >= supply) return FACTOR_SCALAR;
+  return ceilDiv(borrowed * FACTOR_SCALAR, supply);
+}
+
+// Borrow APR at 7dp (e.g. 500_000n = 5.00% APR), adapted from Portage (MIT).
+export function blendBorrowApr(reserve: Pick<BlendReserve, "config" | "data">): bigint {
+  const { config, data } = reserve;
+  const use = blendUtilization(reserve);
+  const target = BigInt(config.util);
+  const kink = 9_500_000n;
+  const slope = (value: bigint, span: bigint, rate: number) =>
+    ceilDiv(ceilDiv(value * FACTOR_SCALAR, span) * BigInt(rate), FACTOR_SCALAR);
+  const adjust = (rate: bigint) => ceilDiv(rate * data.ir_mod, FACTOR_SCALAR);
+  const base = BigInt(config.r_base);
+  if (use <= target) return adjust(base + slope(use, target, config.r_one));
+  const middle = base + BigInt(config.r_one);
+  if (use <= kink) return adjust(middle + slope(use - target, kink - target, config.r_two));
+  return adjust(middle + BigInt(config.r_two)) + slope(use - kink, FACTOR_SCALAR - kink, config.r_three);
+}
+
+// Supply APR at 7dp (e.g. 200_000n = 2.00% APR).
+export function blendSupplyApr(
+  reserve: Pick<BlendReserve, "config" | "data">,
+  backstopRate: bigint = 1_000_000n,
+): bigint {
+  const borrowApr = blendBorrowApr(reserve);
+  const use = blendUtilization(reserve);
+  return (borrowApr * use * (FACTOR_SCALAR - backstopRate)) / (FACTOR_SCALAR * FACTOR_SCALAR);
+}
+
+export function blendPoolName(poolId: ContractId): string {
+  return BLEND_TESTNET_POOLS.find((p) => p.id === poolId)?.name ?? `${poolId.slice(0, 6)}…${poolId.slice(-4)}`;
+}
+
+export async function readBlendPoolConfig(
+  stellar: StellarClient,
+  poolId: ContractId,
+): Promise<BlendPoolConfig> {
+  const raw = await stellar.readContract<{ oracle: string; status: number; bstop_rate?: number | bigint }>(
+    poolId,
+    "get_config",
+  );
+  return {
+    oracle: parseContractId(raw.oracle),
+    status: Number(raw.status),
+    backstopRate: BigInt(raw.bstop_rate ?? 1_000_000),
+  };
+}
+
+export async function readBlendReserve(
+  stellar: StellarClient,
+  poolId: ContractId,
+  assetId: ContractId,
+): Promise<BlendReserve> {
+  const raw = await stellar.readContract<{
+    asset: string;
+    scalar: bigint;
+    config: BlendReserveConfig;
+    data: BlendReserveData;
+  }>(poolId, "get_reserve", scAddress(assetId));
+  return {
+    asset: parseContractId(raw.asset),
+    scalar: BigInt(raw.scalar),
+    config: {
+      index: Number(raw.config.index),
+      enabled: Boolean(raw.config.enabled),
+      c_factor: Number(raw.config.c_factor),
+      l_factor: Number(raw.config.l_factor),
+      util: Number(raw.config.util),
+      ...(raw.config.max_util !== undefined ? { max_util: Number(raw.config.max_util) } : {}),
+      r_base: Number(raw.config.r_base),
+      r_one: Number(raw.config.r_one),
+      r_two: Number(raw.config.r_two),
+      r_three: Number(raw.config.r_three),
+    },
+    data: {
+      b_rate: BigInt(raw.data.b_rate),
+      d_rate: BigInt(raw.data.d_rate),
+      b_supply: BigInt(raw.data.b_supply),
+      d_supply: BigInt(raw.data.d_supply),
+      ir_mod: BigInt(raw.data.ir_mod),
+    },
+  };
+}
+
+export async function readBlendPositions(
+  stellar: StellarClient,
+  poolId: ContractId,
+  holder: ContractId | AccountId,
+): Promise<BlendPoolPositions> {
+  const raw = await stellar.readContract<{
+    supply?: Record<string, bigint>;
+    collateral?: Record<string, bigint>;
+    liabilities?: Record<string, bigint>;
+  }>(poolId, "get_positions", scAddress(holder));
+  const normalize = (m?: Record<string, bigint>): Record<number, bigint> => {
+    const out: Record<number, bigint> = {};
+    if (!m) return out;
+    for (const [k, v] of Object.entries(m)) {
+      const val = BigInt(v);
+      if (val > 0n) out[Number(k)] = val;
+    }
+    return out;
+  };
+  return {
+    supply: normalize(raw.supply),
+    collateral: normalize(raw.collateral),
+    liabilities: normalize(raw.liabilities),
+  };
+}
+
+export async function readBlendOraclePrice18(
+  stellar: StellarClient,
+  oracleId: ContractId,
+  assetId: ContractId,
+): Promise<Price18> {
+  const [decimalsRaw, quote] = await Promise.all([
+    stellar.readContract<number | bigint>(oracleId, "decimals"),
+    stellar.readContract<{ price: bigint } | null>(
+      oracleId,
+      "lastprice",
+      xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Stellar"), scAddress(assetId)]),
+    ),
+  ]);
+  if (!quote || quote.price <= 0n) {
+    throw new Error(`Blend oracle ${oracleId} has no price for ${assetId}`);
+  }
+  const decimals = Number(decimalsRaw);
+  const price = BigInt(quote.price);
+  if (decimals === 18) return parsePrice18(price);
+  if (decimals < 18) {
+    return parsePrice18(price * 10n ** BigInt(18 - decimals));
+  }
+  return parsePrice18(price / 10n ** BigInt(decimals - 18));
+}
+
+export async function readMandateLoanSnapshot(
+  stellar: StellarClient,
+  mandateClient: MandateClient,
+  usdcSac: ContractId,
+  observedAt: UnixSeconds,
+): Promise<LoanSnapshot | null> {
+  const view = await mandateClient.loan();
+  if (!view) return null;
+  const [collatRes, debtRes] = await Promise.all([
+    readBlendReserve(stellar, view.pool, view.collateral),
+    readBlendReserve(stellar, view.pool, usdcSac),
+  ]);
+  return {
+    pool: view.pool,
+    collateral: view.collateral,
+    collateralAmount: view.collateralAmount,
+    debt: view.debtAmount,
+    cFactor: collatRes.config.c_factor,
+    lFactor: debtRes.config.l_factor,
+    observedAt,
+  };
+}
+
+export async function readMandateIdleSupplies(
+  mandateClient: MandateClient,
+  lendingPools: readonly ContractId[],
+): Promise<IdleSupply[]> {
+  if (lendingPools.length === 0) return [];
+  const amounts = await Promise.all(
+    lendingPools.map(async (pool) => ({
+      pool,
+      amount: await mandateClient.idleSupplied(pool),
+    })),
+  );
+  return amounts.filter((entry) => entry.amount > 0n);
+}
+
+export { PRICE_SCALE as BLEND_PRICE_SCALE };
 const DEFAULT_COLLATERAL_XLM = parseTokenAmount(9_500n * STROOPS);
 const DEFAULT_MAX_BORROW_USDC = parseTokenAmount(2_000n * STROOPS);
 const DEMO_COLLATERAL_XLM = parseTokenAmount(5_000n * STROOPS);

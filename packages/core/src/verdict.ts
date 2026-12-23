@@ -1,8 +1,11 @@
 import {
   MODES,
   canSetMode,
+  parseTokenAmount,
+  type IdleSupply,
   type Intent,
   type LedgerSeq,
+  type LoanSnapshot,
   type Mandate,
   type Observation,
   type TokenAmount,
@@ -16,6 +19,8 @@ const LEVERAGE_BPS_DENOM = 10_000n;
 
 export interface VerdictContext {
   readonly idleBalance: TokenAmount;
+  readonly idleSupplies?: readonly IdleSupply[];
+  readonly loan?: LoanSnapshot | null;
   readonly currentLedger?: LedgerSeq;
   readonly ledgerCloseTime?: UnixSeconds;
   readonly execFee?: TokenAmount;
@@ -24,6 +29,18 @@ export interface VerdictContext {
 
 function isPerpVenueAllowed(mandate: Mandate, market: string): boolean {
   return mandate.limits.venues.some((v) => v.kind === "perp" && v.market === market);
+}
+
+function isLendingVenueAllowed(mandate: Mandate, pool: string): boolean {
+  return mandate.limits.venues.some((v) => v.kind === "lending" && v.pool === pool);
+}
+
+function isRefinancerAllowed(mandate: Mandate, receiver: string): boolean {
+  return mandate.limits.venues.some((v) => v.kind === "refinancer" && v.receiver === receiver);
+}
+
+function suppliedInPool(idleSupplies: readonly IdleSupply[] | undefined, pool: string): bigint {
+  return idleSupplies?.find((s) => s.pool === pool)?.amount ?? 0n;
 }
 
 export function evaluateVerdict(
@@ -49,12 +66,117 @@ export function evaluateVerdict(
     return { kind: "allowed" };
   }
 
+  if (intent.kind === "recall-idle") {
+    if (mandate.lifecycle === "Unwound") {
+      return {
+        kind: "blocked",
+        by: "mode",
+        reason: "mandate lifecycle is Unwound, cannot recall idle supply",
+      };
+    }
+    const available = suppliedInPool(ctx.idleSupplies, intent.pool);
+    if (available <= 0n) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: `pool ${intent.pool} has no idle supply to recall`,
+      };
+    }
+    if (intent.amount !== "all" && intent.amount <= 0n) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: "recall amount must be positive",
+      };
+    }
+    return { kind: "allowed" };
+  }
+
   if (mandate.lifecycle !== "Active") {
     return {
       kind: "blocked",
       by: "mode",
       reason: `mandate lifecycle is ${mandate.lifecycle}, not Active`,
     };
+  }
+
+  if (intent.kind === "supply-idle") {
+    if (obs.mode !== "Normal") {
+      return {
+        kind: "blocked",
+        by: "mode",
+        reason: `mode ${obs.mode} forbids supply_idle`,
+      };
+    }
+    if (ctx.currentLedger !== undefined && ctx.currentLedger >= mandate.limits.expiresAtLedger) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: `mandate expired at ledger ${mandate.limits.expiresAtLedger} (current=${ctx.currentLedger})`,
+      };
+    }
+    if (!isLendingVenueAllowed(mandate, intent.pool)) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: `lending pool ${intent.pool} is not in mandate venue allowlist`,
+      };
+    }
+    if (intent.amount <= 0n || intent.amount > ctx.idleBalance) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: `supply amount ${intent.amount} exceeds idle balance ${ctx.idleBalance}`,
+      };
+    }
+    return { kind: "allowed" };
+  }
+
+  if (intent.kind === "refinance") {
+    if (obs.mode !== "Normal") {
+      return {
+        kind: "blocked",
+        by: "mode",
+        reason: `mode ${obs.mode} forbids refinance`,
+      };
+    }
+    if (ctx.currentLedger !== undefined && ctx.currentLedger >= mandate.limits.expiresAtLedger) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: `mandate expired at ledger ${mandate.limits.expiresAtLedger} (current=${ctx.currentLedger})`,
+      };
+    }
+    const loan = ctx.loan ?? obs.loan ?? null;
+    if (!loan) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: "no active loan to refinance",
+      };
+    }
+    if (!isLendingVenueAllowed(mandate, intent.toPool)) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: `destination pool ${intent.toPool} is not in mandate venue allowlist`,
+      };
+    }
+    if (!isRefinancerAllowed(mandate, intent.receiver)) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: `refinancer ${intent.receiver} is not in mandate venue allowlist`,
+      };
+    }
+    if (intent.toPool === loan.pool) {
+      return {
+        kind: "blocked",
+        by: "limit",
+        reason: "destination pool equals current loan pool",
+      };
+    }
+    return { kind: "allowed" };
   }
 
   if (!isPerpVenueAllowed(mandate, intent.market)) {
@@ -121,13 +243,26 @@ export function evaluateVerdict(
       };
     }
 
+    let availableBalance: TokenAmount = ctx.idleBalance;
+    if (intent.fundFrom) {
+      const poolSupplied = suppliedInPool(ctx.idleSupplies, intent.fundFrom);
+      if (poolSupplied <= 0n) {
+        return {
+          kind: "blocked",
+          by: "limit",
+          reason: `fundFrom pool ${intent.fundFrom} has no idle supply`,
+        };
+      }
+      availableBalance = parseTokenAmount(ctx.idleBalance + poolSupplied);
+    }
+
     const postOpenSides = obs.positions.length + (existingSide ? 0 : 1);
-    if (!hasExecFeeReserveForOpen(ctx.idleBalance, intent.margin, postOpenSides, execFee)) {
+    if (!hasExecFeeReserveForOpen(availableBalance, intent.margin, postOpenSides, execFee)) {
       const reserve = requiredExecFeeReserve(postOpenSides, execFee);
       return {
         kind: "blocked",
         by: "limit",
-        reason: `insufficient idle balance ${ctx.idleBalance} for margin ${intent.margin} + exec fee ${execFee} + reserve ${reserve}`,
+        reason: `insufficient available balance ${availableBalance} for margin ${intent.margin} + exec fee ${execFee} + reserve ${reserve}`,
       };
     }
     return { kind: "allowed" };

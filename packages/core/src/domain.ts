@@ -147,7 +147,24 @@ export function canSetMode(by: Actor, from: Mode, to: Mode, lifecycle: Lifecycle
 export type Side = "long" | "short";
 export type Venue =
   | { readonly kind: "perp"; readonly market: ContractId; readonly feedId: FeedId; readonly symbol: string }
-  | { readonly kind: "lending"; readonly pool: ContractId };
+  | { readonly kind: "lending"; readonly pool: ContractId }
+  | { readonly kind: "refinancer"; readonly receiver: ContractId };
+
+export interface LoanSnapshot {
+  readonly pool: ContractId;
+  readonly collateral: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debt: TokenAmount;
+  readonly cFactor: number;
+  readonly lFactor: number;
+  readonly observedAt: UnixSeconds;
+  readonly synthetic?: true;
+}
+
+export interface IdleSupply {
+  readonly pool: ContractId;
+  readonly amount: TokenAmount;
+}
 
 export interface LossLimits {
   readonly maxDailyLoss: TokenAmount;
@@ -208,9 +225,19 @@ export interface PositionView {
 
 export type Intent =
   | { readonly kind: "hold" }
-  | { readonly kind: "open"; readonly market: ContractId; readonly side: Side; readonly notional: TokenAmount; readonly margin: TokenAmount }
+  | {
+      readonly kind: "open";
+      readonly market: ContractId;
+      readonly side: Side;
+      readonly notional: TokenAmount;
+      readonly margin: TokenAmount;
+      readonly fundFrom?: ContractId;
+    }
   | { readonly kind: "reduce"; readonly market: ContractId; readonly side: Side; readonly notional: TokenAmount | "all" }
-  | { readonly kind: "set-mode"; readonly to: Mode };
+  | { readonly kind: "set-mode"; readonly to: Mode }
+  | { readonly kind: "supply-idle"; readonly pool: ContractId; readonly amount: TokenAmount }
+  | { readonly kind: "recall-idle"; readonly pool: ContractId; readonly amount: TokenAmount | "all" }
+  | { readonly kind: "refinance"; readonly toPool: ContractId; readonly receiver: ContractId };
 
 export type Rate18 = Brand<bigint, "Rate18">;
 export function parseRate18(raw: bigint | string | number): Rate18 {
@@ -257,6 +284,7 @@ export interface Observation extends MarketContext {
   readonly positions: readonly PositionView[];
   readonly equity: TokenAmount;
   readonly mode: Mode;
+  readonly loan?: LoanSnapshot | null;
 }
 
 export interface Strategy<S> {

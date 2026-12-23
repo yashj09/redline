@@ -121,6 +121,9 @@ export function decodeVenue(raw: unknown, opts: MandateDecodeOptions = {}): Venu
     } else if (typeof obj.Lending === "string") {
       tag = "Lending";
       addr = obj.Lending;
+    } else if (typeof obj.Refinancer === "string") {
+      tag = "Refinancer";
+      addr = obj.Refinancer;
     }
   }
 
@@ -136,6 +139,9 @@ export function decodeVenue(raw: unknown, opts: MandateDecodeOptions = {}): Venu
   }
   if (tag === "Lending" && addr) {
     return { kind: "lending", pool: parseContractId(addr) };
+  }
+  if (tag === "Refinancer" && addr) {
+    return { kind: "refinancer", receiver: parseContractId(addr) };
   }
   throw new TypeError(`Invalid Mandate Venue value: ${JSON.stringify(raw)}`);
 }
@@ -191,11 +197,39 @@ export function parseMandateState(
   };
 }
 
-function encodeVenueScVal(venue: Venue): xdr.ScVal {
+export function encodeVenueScVal(venue: Venue): xdr.ScVal {
   if (venue.kind === "perp") {
     return xdr.ScVal.scvVec([scSymbol("Perp"), scAddress(venue.market)]);
   }
-  return xdr.ScVal.scvVec([scSymbol("Lending"), scAddress(venue.pool)]);
+  if (venue.kind === "lending") {
+    return xdr.ScVal.scvVec([scSymbol("Lending"), scAddress(venue.pool)]);
+  }
+  return xdr.ScVal.scvVec([scSymbol("Refinancer"), scAddress(venue.receiver)]);
+}
+
+export interface MandateLoanView {
+  readonly pool: ContractId;
+  readonly collateral: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debtAmount: TokenAmount;
+}
+
+export interface RawMandateLoanView {
+  readonly pool: string;
+  readonly collateral: string;
+  readonly collateral_amount: bigint | string | number;
+  readonly debt_amount: bigint | string | number;
+}
+
+export function decodeLoanView(raw: unknown): MandateLoanView | null {
+  if (raw === null || raw === undefined) return null;
+  const obj = raw as RawMandateLoanView;
+  return {
+    pool: parseContractId(obj.pool),
+    collateral: parseContractId(obj.collateral),
+    collateralAmount: parseTokenAmount(obj.collateral_amount),
+    debtAmount: parseTokenAmount(obj.debt_amount),
+  };
 }
 
 export function encodeLimitsScVal(limits: Limits): xdr.ScVal {
@@ -289,6 +323,16 @@ export class MandateClient {
     return this.stellar.tokenBalance(token, this.id);
   }
 
+  async loan(): Promise<MandateLoanView | null> {
+    const raw = await this.stellar.readContract<RawMandateLoanView | null>(this.id, "loan");
+    return decodeLoanView(raw);
+  }
+
+  async idleSupplied(pool: ContractId): Promise<TokenAmount> {
+    const raw = await this.stellar.readContract<bigint>(this.id, "idle_supplied", scAddress(pool));
+    return parseTokenAmount(raw);
+  }
+
   buildDepositOp(amount: TokenAmount): xdr.Operation {
     return this.contract.call("deposit", scI128(amount));
   }
@@ -303,6 +347,55 @@ export class MandateClient {
 
   buildKillOp(): xdr.Operation {
     return this.contract.call("kill");
+  }
+
+  buildSupplyIdleOp(pool: ContractId, amount: TokenAmount): xdr.Operation {
+    return this.contract.call("supply_idle", scAddress(pool), scI128(amount));
+  }
+
+  buildRecallIdleOp(
+    callerAddress: AccountId,
+    pool: ContractId,
+    amount: TokenAmount | "all",
+  ): xdr.Operation {
+    const rawAmount = amount === "all" ? MAX_I128 : amount;
+    return this.contract.call("recall_idle", scAddress(callerAddress), scAddress(pool), scI128(rawAmount));
+  }
+
+  buildOpenFundedOp(pool: ContractId, args: OpenOrderArgs): xdr.Operation {
+    return this.contract.call(
+      "open_funded",
+      scAddress(pool),
+      scAddress(args.market),
+      scBool(args.side === "long"),
+      scI128(args.notional),
+      scI128(args.margin),
+      scI128(args.priceBound),
+      scBytes(args.signedPrice),
+    );
+  }
+
+  buildOpenLoanOp(
+    pool: ContractId,
+    collateral: ContractId,
+    collateralAmount: TokenAmount,
+    borrowAmount: TokenAmount,
+  ): xdr.Operation {
+    return this.contract.call(
+      "open_loan",
+      scAddress(pool),
+      scAddress(collateral),
+      scI128(collateralAmount),
+      scI128(borrowAmount),
+    );
+  }
+
+  buildCloseLoanOp(topUp: TokenAmount): xdr.Operation {
+    return this.contract.call("close_loan", scI128(topUp));
+  }
+
+  buildRefinanceOp(toPool: ContractId, receiver: ContractId): xdr.Operation {
+    return this.contract.call("refinance", scAddress(toPool), scAddress(receiver));
   }
 
   async deposit(owner: Signer, amount: TokenAmount): Promise<TxSubmissionResult> {
@@ -345,6 +438,58 @@ export class MandateClient {
         scBytes(args.signedPrice),
       ),
     );
+  }
+
+  async openFunded(
+    agent: Signer,
+    pool: ContractId,
+    args: OpenOrderArgs,
+  ): Promise<TxSubmissionResult> {
+    return this.stellar.submitOperation(agent, this.buildOpenFundedOp(pool, args));
+  }
+
+  async supplyIdle(
+    agent: Signer,
+    pool: ContractId,
+    amount: TokenAmount,
+  ): Promise<TxSubmissionResult> {
+    return this.stellar.submitOperation(agent, this.buildSupplyIdleOp(pool, amount));
+  }
+
+  async recallIdle(
+    caller: Signer,
+    pool: ContractId,
+    amount: TokenAmount | "all",
+  ): Promise<TxSubmissionResult> {
+    return this.stellar.submitOperation(
+      caller,
+      this.buildRecallIdleOp(caller.address, pool, amount),
+    );
+  }
+
+  async openLoan(
+    owner: Signer,
+    pool: ContractId,
+    collateral: ContractId,
+    collateralAmount: TokenAmount,
+    borrowAmount: TokenAmount,
+  ): Promise<TxSubmissionResult> {
+    return this.stellar.submitOperation(
+      owner,
+      this.buildOpenLoanOp(pool, collateral, collateralAmount, borrowAmount),
+    );
+  }
+
+  async closeLoan(owner: Signer, topUp: TokenAmount): Promise<TxSubmissionResult> {
+    return this.stellar.submitOperation(owner, this.buildCloseLoanOp(topUp));
+  }
+
+  async refinance(
+    agent: Signer,
+    toPool: ContractId,
+    receiver: ContractId,
+  ): Promise<TxSubmissionResult> {
+    return this.stellar.submitOperation(agent, this.buildRefinanceOp(toPool, receiver));
   }
 
   async openUnchecked(agent: Signer, args: OpenOrderArgs): Promise<TxSubmissionResult> {

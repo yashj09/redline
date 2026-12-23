@@ -1,11 +1,15 @@
 import { MARKET_CONTEXT_SOURCES } from "./market-context.js";
+import { readMandateIdleSupplies, readMandateLoanSnapshot } from "./blend.js";
+import { evaluateIdlePolicy } from "./lending.js";
 import {
   RUN_MODES,
   parseUnixSeconds,
   type Decision,
   type FeedId,
+  type IdleSupply,
   type Intent,
   type LedgerSeq,
+  type LoanSnapshot,
   type Mandate,
   type MarketContextSource,
   type MarketContext,
@@ -40,6 +44,7 @@ import {
 import {
   adjustRiskStateForCashFlow,
   evaluateRisk,
+  hasExecFeeReserveForOpen,
   initRiskState,
   loadRiskStateFile,
   saveRiskStateFile,
@@ -67,6 +72,8 @@ const CLOCK_REGISTRY: Readonly<Record<RunModeSpec["network"], () => RunnerClock>
 export interface MandateSnapshot {
   readonly mandate: Mandate;
   readonly idleBalance: TokenAmount;
+  readonly idleSupplies?: readonly IdleSupply[];
+  readonly loan?: LoanSnapshot | null;
   readonly currentLedger?: LedgerSeq;
   readonly ledgerCloseTime?: UnixSeconds;
 }
@@ -89,6 +96,8 @@ function virtualState({ mandate, adapter }: MandateStateFactoryInput): MandateSt
       return {
         mandate: { ...mandate, mode: sim.mode, lifecycle: sim.lifecycle },
         idleBalance: sim.idleBalance,
+        idleSupplies: sim.idleSupplies,
+        loan: sim.loan,
       };
     },
   };
@@ -108,10 +117,24 @@ const MANDATE_STATE_REGISTRY: Readonly<
           mandateClient.state(),
           stellar.latestLedger(),
         ]);
-        const idleBalance = await mandateClient.idleBalance(mandate.token);
+        const lendingPools = mandate.limits.venues
+          .filter((v): v is Extract<Venue, { kind: "lending" }> => v.kind === "lending")
+          .map((v) => v.pool);
+
+        const [idleBalance, idleSupplies, loan] = await Promise.all([
+          mandateClient.idleBalance(mandate.token),
+          lendingPools.length > 0
+            ? readMandateIdleSupplies(mandateClient, lendingPools)
+            : Promise.resolve([]),
+          lendingPools.length > 0
+            ? readMandateLoanSnapshot(stellar, mandateClient, mandate.token, closeTime)
+            : Promise.resolve(null),
+        ]);
         return {
           mandate,
           idleBalance,
+          idleSupplies,
+          loan,
           currentLedger: sequence,
           ledgerCloseTime: closeTime,
         };
@@ -212,6 +235,7 @@ export interface RunnerOptions<S> {
   readonly maxTicks?: number;
   readonly untilRoundTrip?: boolean;
   readonly initialSimulatedBalance?: TokenAmount;
+  readonly initialSimulatedLoan?: LoanSnapshot | null;
   readonly decisionSink?: DecisionSink;
   readonly heartbeatSink?: HeartbeatSink;
   readonly riskStatePath?: string;
@@ -313,6 +337,7 @@ export class Runner<S> {
           initialBalance: options.initialSimulatedBalance,
           initialMode: options.mandate.mode,
           initialLifecycle: options.mandate.lifecycle,
+          initialLoan: options.initialSimulatedLoan,
         },
         testnet:
           options.stellar && options.mandateClient && options.agentSigner && options.reportSignerSeed
@@ -433,6 +458,8 @@ export class Runner<S> {
   ): Promise<{ verdict: Verdict; outcome: Outcome }> {
     const verdict = evaluateVerdict(mandate, obs, intent, {
       idleBalance: snapshot.idleBalance,
+      idleSupplies: snapshot.idleSupplies,
+      loan: snapshot.loan ?? null,
       currentLedger: snapshot.currentLedger,
       ledgerCloseTime: snapshot.ledgerCloseTime,
       lossTripped,
@@ -489,13 +516,21 @@ export class Runner<S> {
       }
       throw err;
     }
-    let equity = computeEquity(snapshot.idleBalance, positions, tick);
+    const lendingInput = {
+      idleSupplies: snapshot.idleSupplies,
+      loan: snapshot.loan ?? null,
+    };
+    let equity = computeEquity(snapshot.idleBalance, positions, tick, lendingInput);
+    const hasLendingState =
+      (snapshot.loan !== undefined && snapshot.loan !== null) ||
+      snapshot.mandate.limits.venues.some((v) => v.kind === "lending");
     let obs: Observation = {
       ...context,
       tick,
       positions,
       equity,
       mode: snapshot.mandate.mode,
+      ...(hasLendingState ? { loan: snapshot.loan ?? null } : {}),
     };
 
     const riskEval = evaluateRisk(this.riskState, obs, snapshot.mandate.limits, at, {
@@ -540,10 +575,45 @@ export class Runner<S> {
     );
     this.strategyState = stratOut.state;
 
+    let actionIntent: Intent = stratOut.intent;
+    let actionRationale = stratOut.rationale;
+
+    if (actionIntent.kind === "open" && !actionIntent.fundFrom) {
+      const openIntent = actionIntent;
+      const existingSide = obs.positions.find(
+        (p) =>
+          p.venue.kind === "perp" &&
+          p.venue.market === openIntent.market &&
+          p.side === openIntent.side,
+      );
+      const postOpenSides = obs.positions.length + (existingSide ? 0 : 1);
+      if (!hasExecFeeReserveForOpen(snapshot.idleBalance, openIntent.margin, postOpenSides)) {
+        const bestIdle = [...(snapshot.idleSupplies ?? [])]
+          .filter((s) => s.amount > 0n)
+          .sort((a, b) => (a.amount > b.amount ? -1 : a.amount < b.amount ? 1 : 0))[0];
+        if (bestIdle) {
+          actionIntent = { ...openIntent, fundFrom: bestIdle.pool };
+        }
+      }
+    }
+
+    if (actionIntent.kind === "hold") {
+      const idleAction = evaluateIdlePolicy(
+        snapshot.mandate,
+        obs,
+        snapshot.idleBalance,
+        actionIntent,
+      );
+      if (idleAction) {
+        actionIntent = idleAction.intent;
+        actionRationale = idleAction.rationale;
+      }
+    }
+
     const { verdict, outcome } = await this.executeIntent(
       snapshot.mandate,
       obs,
-      stratOut.intent,
+      actionIntent,
       snapshot,
       this.riskState.lossTripped,
     );
@@ -551,26 +621,29 @@ export class Runner<S> {
       at,
       snapshot.mandate,
       obs,
-      stratOut.intent,
-      stratOut.rationale,
+      actionIntent,
+      actionRationale,
       verdict,
       outcome,
     );
 
     if (this.isSuccessfulExecution(outcome)) {
-      if (stratOut.intent.kind === "open") {
+      if (actionIntent.kind === "open") {
         this.opens += 1;
         this.openedOnce = true;
-      } else if (stratOut.intent.kind === "reduce") {
+      } else if (actionIntent.kind === "reduce") {
         this.closes += 1;
       }
     }
 
-    if (this.isSuccessfulExecution(outcome) && stratOut.intent.kind !== "hold") {
+    if (this.isSuccessfulExecution(outcome) && actionIntent.kind !== "hold") {
       try {
         snapshot = await this.stateSource.read();
         positions = await this.adapter.positions(snapshot.mandate.id);
-        equity = computeEquity(snapshot.idleBalance, positions, tick);
+        equity = computeEquity(snapshot.idleBalance, positions, tick, {
+          idleSupplies: snapshot.idleSupplies,
+          loan: snapshot.loan ?? null,
+        });
         if (this.openedOnce && this.closes > 0 && positions.length === 0) {
           this.roundTripComplete = true;
         }

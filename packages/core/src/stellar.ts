@@ -59,6 +59,10 @@ export const MANDATE_ERROR_NAMES: Readonly<Record<number, string>> = {
   12: "InvalidLimits",
   13: "MissingPrice",
   14: "InsufficientBalance",
+  15: "VenueInUse",
+  16: "LoanExists",
+  17: "NoLoan",
+  18: "RefinanceIncomplete",
 };
 
 export const ZENEX_ERROR_NAMES: Readonly<Record<number, string>> = {

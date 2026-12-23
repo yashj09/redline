@@ -22,11 +22,17 @@ export function formatIntent(intent: Intent): string {
     case "hold":
       return "hold";
     case "open":
-      return `open(${intent.side} notional=${formatUsdc(intent.notional, 2)} margin=${formatUsdc(intent.margin, 2)})`;
+      return `${intent.fundFrom ? "open_funded" : "open"}(${intent.side} notional=${formatUsdc(intent.notional, 2)} margin=${formatUsdc(intent.margin, 2)})`;
     case "reduce":
       return `reduce(${intent.side} notional=${intent.notional === "all" ? "all" : formatUsdc(intent.notional, 2)})`;
     case "set-mode":
       return `set-mode(${intent.to})`;
+    case "supply-idle":
+      return `supply-idle(${formatUsdc(intent.amount, 2)})`;
+    case "recall-idle":
+      return `recall-idle(${intent.amount === "all" ? "all" : formatUsdc(intent.amount, 2)})`;
+    case "refinance":
+      return `refinance(${intent.toPool.slice(0, 6)}…)`;
   }
 }
 

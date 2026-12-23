@@ -161,6 +161,25 @@ export class ZenexVenueAdapter implements VenueAdapter {
       return toSubmittedOutcome(res);
     }
 
+    if (intent.kind === "supply-idle") {
+      const res = await this.mandateClient.supplyIdle(this.agentSigner, intent.pool, intent.amount);
+      return toSubmittedOutcome(res);
+    }
+
+    if (intent.kind === "recall-idle") {
+      const res = await this.mandateClient.recallIdle(this.agentSigner, intent.pool, intent.amount);
+      return toSubmittedOutcome(res);
+    }
+
+    if (intent.kind === "refinance") {
+      const res = await this.mandateClient.refinance(
+        this.agentSigner,
+        intent.toPool,
+        intent.receiver,
+      );
+      return toSubmittedOutcome(res);
+    }
+
     const { signed, closeTime } = await this.stellar.buildSignedPriceReport(
       tick,
       this.reportSignerSeed,
@@ -174,14 +193,17 @@ export class ZenexVenueAdapter implements VenueAdapter {
 
     if (intent.kind === "open") {
       const priceBound = computePriceBound("open", intent.side, tick, this.slippageBps);
-      const res = await this.mandateClient.open(this.agentSigner, {
+      const orderArgs = {
         market: intent.market,
         side: intent.side,
         notional: intent.notional,
         margin: intent.margin,
         priceBound,
         signedPrice: signed,
-      });
+      };
+      const res = intent.fundFrom
+        ? await this.mandateClient.openFunded(this.agentSigner, intent.fundFrom, orderArgs)
+        : await this.mandateClient.open(this.agentSigner, orderArgs);
       return toSubmittedOutcome(res);
     }
 

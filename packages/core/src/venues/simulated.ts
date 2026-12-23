@@ -5,8 +5,11 @@ import {
   parseTokenAmount,
   parseUnixSeconds,
   type Address,
+  type ContractId,
+  type IdleSupply,
   type Intent,
   type Lifecycle,
+  type LoanSnapshot,
   type Mandate,
   type Mode,
   type Outcome,
@@ -24,6 +27,7 @@ export interface SimulatedVenueOptions {
   readonly initialBalance?: TokenAmount;
   readonly initialMode?: Mode;
   readonly initialLifecycle?: Lifecycle;
+  readonly initialLoan?: LoanSnapshot | null;
   readonly execFee?: TokenAmount;
   readonly notionalLockSeconds?: number;
 }
@@ -36,18 +40,37 @@ export class SimulatedVenueAdapter implements VenueAdapter {
   private readonly execFee: bigint;
   private readonly notionalLockSeconds: number;
   private readonly openPositions = new Map<Side, PositionView>();
+  private readonly idleSupplyMap = new Map<ContractId, bigint>();
+  private activeLoan: LoanSnapshot | null;
 
   constructor(options: SimulatedVenueOptions) {
     this.venue = options.venue;
     this.balance = options.initialBalance ?? parseTokenAmount(200_000_000n); // 20 USDC
     this.currentMode = options.initialMode ?? "Normal";
     this.currentLifecycle = options.initialLifecycle ?? "Active";
+    this.activeLoan = options.initialLoan ?? null;
     this.execFee = options.execFee ?? ZENEX_DEFAULT_EXEC_FEE;
     this.notionalLockSeconds = options.notionalLockSeconds ?? ZENEX_DEFAULT_NOTIONAL_LOCK_SEC;
   }
 
   get idleBalance(): TokenAmount {
     return parseTokenAmount(this.balance);
+  }
+
+  get idleSupplies(): readonly IdleSupply[] {
+    const out: IdleSupply[] = [];
+    for (const [pool, amount] of this.idleSupplyMap.entries()) {
+      if (amount > 0n) out.push({ pool, amount: parseTokenAmount(amount) });
+    }
+    return out;
+  }
+
+  get loan(): LoanSnapshot | null {
+    return this.activeLoan;
+  }
+
+  setLoan(loan: LoanSnapshot | null): void {
+    this.activeLoan = loan;
   }
 
   get mode(): Mode {
@@ -96,6 +119,12 @@ export class SimulatedVenueAdapter implements VenueAdapter {
   unwind(tick: PriceTick, bounty: TokenAmount): { bountyPaid: TokenAmount; returnedToOwner: TokenAmount } {
     if (this.currentLifecycle === "Unwound") {
       throw new Error("Simulated Mandate already Unwound");
+    }
+    for (const [pool, supplied] of [...this.idleSupplyMap.entries()]) {
+      if (supplied > 0n) {
+        this.balance += supplied;
+      }
+      this.idleSupplyMap.delete(pool);
     }
     for (const [side, existing] of [...this.openPositions.entries()]) {
       const fillPrice = side === "long" ? tick.bid : tick.ask;
@@ -146,6 +175,48 @@ export class SimulatedVenueAdapter implements VenueAdapter {
       return { kind: "simulated", fillPrice: tick.price };
     }
 
+    if (intent.kind === "supply-idle") {
+      if (this.currentLifecycle !== "Active" || this.currentMode !== "Normal") {
+        throw new Error(`Simulated Mandate forbids supply_idle in mode=${this.currentMode}`);
+      }
+      if (intent.amount <= 0n || intent.amount > this.balance) {
+        throw new Error(`Simulated Mandate insufficient balance for supply_idle`);
+      }
+      this.balance -= intent.amount;
+      this.idleSupplyMap.set(
+        intent.pool,
+        (this.idleSupplyMap.get(intent.pool) ?? 0n) + intent.amount,
+      );
+      return { kind: "simulated", fillPrice: tick.price };
+    }
+
+    if (intent.kind === "recall-idle") {
+      if (this.currentLifecycle === "Unwound") {
+        throw new Error("Simulated Mandate is Unwound, cannot recall_idle");
+      }
+      const cur = this.idleSupplyMap.get(intent.pool) ?? 0n;
+      if (cur <= 0n) {
+        throw new Error(`Simulated Mandate has no idle supply in ${intent.pool}`);
+      }
+      const amt = intent.amount === "all" || intent.amount >= cur ? cur : intent.amount;
+      const next = cur - amt;
+      if (next <= 0n) this.idleSupplyMap.delete(intent.pool);
+      else this.idleSupplyMap.set(intent.pool, next);
+      this.balance += amt;
+      return { kind: "simulated", fillPrice: tick.price };
+    }
+
+    if (intent.kind === "refinance") {
+      if (this.currentLifecycle !== "Active" || this.currentMode !== "Normal") {
+        throw new Error(`Simulated Mandate forbids refinance in mode=${this.currentMode}`);
+      }
+      if (!this.activeLoan) {
+        throw new Error("Simulated Mandate has no loan to refinance");
+      }
+      this.activeLoan = { ...this.activeLoan, pool: intent.toPool };
+      return { kind: "simulated", fillPrice: tick.price };
+    }
+
     if (intent.kind === "open") {
       if (this.currentLifecycle !== "Active" || this.currentMode !== "Normal") {
         throw new Error(`Simulated Mandate forbids open in mode=${this.currentMode}`);
@@ -154,6 +225,17 @@ export class SimulatedVenueAdapter implements VenueAdapter {
         throw new Error(`Simulated Mandate: market ${intent.market} not allowed`);
       }
       const required = intent.margin + this.execFee;
+      if (intent.fundFrom && required > this.balance) {
+        const cur = this.idleSupplyMap.get(intent.fundFrom) ?? 0n;
+        const shortfall = required - this.balance;
+        const pull = shortfall <= cur ? shortfall : cur;
+        if (pull > 0n) {
+          const next = cur - pull;
+          if (next <= 0n) this.idleSupplyMap.delete(intent.fundFrom);
+          else this.idleSupplyMap.set(intent.fundFrom, next);
+          this.balance += pull;
+        }
+      }
       if (required > this.balance) {
         throw new Error(
           `Simulated Mandate insufficient balance: need ${required}, have ${this.balance}`,

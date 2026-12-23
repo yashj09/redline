@@ -144,11 +144,17 @@ function syntheticPaperHash(seed: string): TxHash {
 function formatIntentLabel(intent: Intent): string {
   switch (intent.kind) {
     case "open":
-      return `open ${intent.side}`;
+      return intent.fundFrom ? `open_funded ${intent.side}` : `open ${intent.side}`;
     case "reduce":
       return `reduce ${intent.side}`;
     case "set-mode":
       return `set_mode(${intent.to})`;
+    case "supply-idle":
+      return `supply_idle`;
+    case "recall-idle":
+      return `recall_idle`;
+    case "refinance":
+      return `refinance`;
     case "hold":
       return "hold";
   }
