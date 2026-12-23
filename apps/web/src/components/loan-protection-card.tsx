@@ -292,6 +292,7 @@ export function LoanProtectionCard({
               <Field data-disabled={busy}>
                 <FieldLabel htmlFor="open-loan-pool">Blend Pool</FieldLabel>
                 <Select
+                  items={pools.map((p) => ({ value: p.id, label: p.name }))}
                   value={selectedPool}
                   onValueChange={(v) => {
                     if (v) setPoolId(v);
