@@ -68,7 +68,7 @@ export function IdleMarginCard({
           <div className="flex flex-col gap-1">
             <CardTitle>Idle Margin</CardTitle>
             <CardDescription>
-              Uncommitted USDC earning supply yield in Blend while keeping a 1 USDC liquid buffer.
+              Uncommitted USDC earns supply yield in Blend, with 1 USDC kept liquid. While the agent runs in Normal mode, it supplies recalled USDC again.
             </CardDescription>
           </div>
           {lending?.enabled && (

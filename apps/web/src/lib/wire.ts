@@ -78,6 +78,7 @@ export interface LoanRow {
   readonly releaseHealth: number;
   readonly collateralDeltaUsdc: TokenAmount | null;
   readonly hedgeShortNotional: TokenAmount;
+  readonly hedgeCoveragePct: number;
 }
 
 export interface LendingView {
@@ -421,6 +422,7 @@ function parseLendingView(raw: unknown): LendingView {
           ? parseTokenAmount(l.collateralDeltaUsdc)
           : null,
       hedgeShortNotional: parseTokenAmount(l.hedgeShortNotional ?? "0"),
+      hedgeCoveragePct: Number(l.hedgeCoveragePct ?? 0),
     };
   }
   return {

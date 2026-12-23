@@ -63,6 +63,21 @@ const DEFAULT_FORM: FormValues = {
   maxDrawdownPct: "2.5",
 };
 
+// A loan-sized collateral swing would trip the trading loss limits before the hedge trigger.
+const STRATEGY_FORM: Readonly<Record<string, Partial<FormValues>>> = {
+  hedge: { maxOrderUsdc: "100", maxPositionUsdc: "100", maxDailyLossUsdc: "25", maxDrawdownPct: "25" },
+};
+
+function retargetDefaults(values: FormValues, from: string, to: string): FormValues {
+  const before: FormValues = { ...DEFAULT_FORM, ...STRATEGY_FORM[from] };
+  const after: FormValues = { ...DEFAULT_FORM, ...STRATEGY_FORM[to] };
+  const next = { ...values };
+  for (const key of Object.keys(after) as (keyof FormValues)[]) {
+    if (values[key] === before[key]) next[key] = after[key];
+  }
+  return next;
+}
+
 type FormErrors = Partial<Record<keyof FormValues, string>>;
 
 function validateForm(values: FormValues): {
@@ -200,7 +215,10 @@ export function MandateSetupCard({
               label="Strategy"
               options={options}
               value={strategyKind}
-              onChange={setStrategyKind}
+              onChange={(next) => {
+                setValues((prev) => retargetDefaults(prev, strategyKind, next));
+                setStrategyKind(next);
+              }}
               disabled={busy}
             />
             <FieldDescription>{selected?.description}</FieldDescription>

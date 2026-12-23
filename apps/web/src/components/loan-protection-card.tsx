@@ -130,6 +130,8 @@ export function LoanProtectionCard({
   };
 
   const loan = lending?.loan ?? null;
+  const unprotected =
+    loan !== null && selectedStrategy !== null && selectedStrategy.strategyKind !== "hedge";
   const feedHealthBelowTrigger =
     loan !== null && loan.healthFeed !== null && loan.healthFeed < loan.triggerHealth;
 
@@ -145,11 +147,13 @@ export function LoanProtectionCard({
           </div>
           {loan && (
             <Badge variant={feedHealthBelowTrigger ? "destructive" : "default"}>
-              {loan.hedgeShortNotional > 0n
+              {loan.hedgeCoveragePct >= 95
                 ? "Hedged"
-                : feedHealthBelowTrigger
-                  ? "Below Trigger"
-                  : "Active Loan"}
+                : loan.hedgeCoveragePct > 0
+                  ? "Partially Hedged"
+                  : feedHealthBelowTrigger
+                    ? "Below Trigger"
+                    : "Active Loan"}
             </Badge>
           )}
         </div>
@@ -202,7 +206,8 @@ export function LoanProtectionCard({
                   {formatUsdc(loan.debt, 2)}
                 </span>
                 <span className="font-mono text-xs text-muted-foreground">
-                  Short Hedge: {formatUsdc(loan.hedgeShortNotional, 2)}
+                  Short Hedge: {formatUsdc(loan.hedgeShortNotional, 2)} (
+                  {loan.hedgeCoveragePct.toFixed(0)}% of collateral)
                 </span>
               </div>
             </div>
@@ -233,6 +238,15 @@ export function LoanProtectionCard({
               </div>
             </div>
 
+            {unprotected && (
+              <Alert>
+                <AlertTitle>This Loan Is Not Hedged</AlertTitle>
+                <AlertDescription>
+                  Only the Loan Protection strategy opens a hedge. Collateral price moves still count toward this Mandate&apos;s loss limits.
+                </AlertDescription>
+              </Alert>
+            )}
+
             {formError && (
               <Alert variant="destructive">
                 <AlertTitle>Invalid Input</AlertTitle>
@@ -258,7 +272,7 @@ export function LoanProtectionCard({
                   </InputGroupAddon>
                 </InputGroup>
                 <FieldDescription>
-                  Added from owner wallet if Mandate liquid USDC is below exact debt. Collateral returns straight to owner.
+                  Repaid from liquid USDC, then from USDC supplied to Blend. Add a top-up if both fall short. Collateral returns straight to the owner.
                 </FieldDescription>
               </Field>
             </FieldGroup>
