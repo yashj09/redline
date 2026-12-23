@@ -166,12 +166,31 @@ describe("hedge (Loan Protection) strategy", () => {
     }
   });
 
+  it("adds capped orders until the collateral is covered, then holds", () => {
+    const strat = createHedgeStrategy({ market: MARKET });
+    const limits: Limits = { ...LIMITS, maxPositionNotional: parseTokenAmount(1_000_000_000n) };
+    const short = (usdc: bigint): PositionView => ({
+      venue: VENUE,
+      side: "short",
+      notional: parseTokenAmount(usdc * 10_000_000n),
+      margin: parseTokenAmount(150_000_000n),
+      entryPrice: decimalToPrice18("0.1000"),
+      unlocksAt: parseUnixSeconds(5_000),
+    });
+    const at = (position: PositionView) =>
+      strat.decide(strat.init(), makeObs("0.1000", 1_000, [position]), limits).intent;
+
+    expect(at(short(50n))).toMatchObject({ kind: "open", side: "short", notional: 300_000_000n });
+    expect(at(short(78n)).kind).toBe("hold");
+    expect(at(short(80n)).kind).toBe("hold");
+  });
+
   it("runs a deterministic replay with a labelled synthetic loan, opening on dip and closing on recovery", async () => {
     const path = [
       "0.1200", // 1.492 hold
       "0.1120", // 1.393 hold
       "0.1050", // 1.306 < 1.35 -> open short
-      "0.1020", // 1.269 hold short
+      "0.1020", // 1.269 -> add up to the 60 USDC position cap
       "0.1150", // 1.430 hold short (hysteresis)
       "0.1250", // 1.555 >= 1.50 -> close short
       "0.1260", // 1.567 hold
@@ -231,7 +250,7 @@ describe("hedge (Loan Protection) strategy", () => {
     const r1 = await runReplay();
     const r2 = await runReplay();
     expect(r1).toEqual(r2);
-    expect(r1.summary.opens).toBe(1);
+    expect(r1.summary.opens).toBe(2);
     expect(r1.summary.closes).toBe(1);
     expect(r1.summary.roundTripComplete).toBe(true);
     expect(r1.decisions[0]?.observation.loan?.synthetic).toBe(true);
@@ -239,7 +258,7 @@ describe("hedge (Loan Protection) strategy", () => {
       "hold",
       "hold",
       "open",
-      "hold",
+      "open",
       "hold",
       "reduce",
       "hold",

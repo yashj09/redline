@@ -4,11 +4,15 @@ import {
   type ContractId,
   type Intent,
   type Limits,
+  type LoanSnapshot,
   type Observation,
+  type PositionView,
+  type Price18,
   type Strategy,
   type TokenAmount,
 } from "../domain.js";
 import { collateralValueUsdc, loanHealth } from "../lending.js";
+import { PRICE_SCALE } from "../prices/decimal.js";
 import { amountMetric, positionFor, priceMetric } from "./common.js";
 
 const BPS_DENOM = 10_000n;
@@ -16,6 +20,8 @@ const BPS_DENOM = 10_000n;
 export const DEFAULT_HEDGE_TRIGGER_HEALTH = 1.35;
 export const DEFAULT_HEDGE_RELEASE_HEALTH = 1.5;
 export const DEFAULT_HEDGE_TARGET_LEVERAGE_BPS = 33_333; // ~3x
+const MIN_HEDGE_STEP = 10_000_000n; // Zenex rejects orders under 1 USDC.
+const MIN_HEDGE_STEP_DIVISOR = 20n; // Ignore gaps under 5% of the target.
 
 export interface HedgeConfig {
   readonly market: ContractId;
@@ -29,23 +35,36 @@ export interface HedgeState {
   readonly lastHealth: number | null;
 }
 
+function shortedCollateral(position: PositionView | undefined): bigint {
+  if (position?.side !== "short" || position.entryPrice <= 0n) return 0n;
+  return (position.notional * PRICE_SCALE) / position.entryPrice;
+}
+
+/** Share of the loan's collateral, in XLM, that the short offsets. */
+export function hedgeCoveragePct(
+  loan: Pick<LoanSnapshot, "collateralAmount">,
+  position: PositionView | undefined,
+): number {
+  if (loan.collateralAmount <= 0n) return 0;
+  return Number((shortedCollateral(position) * 10_000n) / loan.collateralAmount) / 100;
+}
+
 function sizeHedgeOrder(
-  targetNotional: TokenAmount,
+  loan: LoanSnapshot,
+  position: PositionView | undefined,
+  price: Price18,
   targetLeverageBps: number,
   limits: Limits,
-): { notional: TokenAmount; margin: TokenAmount } {
-  const capNotional =
-    limits.maxOrderNotional < limits.maxPositionNotional
-      ? limits.maxOrderNotional
-      : limits.maxPositionNotional;
-  const notional = targetNotional <= capNotional ? targetNotional : capNotional;
+): { notional: TokenAmount; margin: TokenAmount } | null {
+  const uncovered = loan.collateralAmount - shortedCollateral(position);
+  const gap = uncovered > 0n ? (uncovered * price) / PRICE_SCALE : 0n;
+  const room = limits.maxPositionNotional - (position?.notional ?? 0n);
+  const notional = [gap, room, limits.maxOrderNotional].reduce((a, b) => (b < a ? b : a));
+  const target = collateralValueUsdc(loan.collateralAmount, price);
+  if (notional < MIN_HEDGE_STEP || notional * MIN_HEDGE_STEP_DIVISOR < target) return null;
 
   const effectiveLev = Math.min(targetLeverageBps, limits.maxLeverageBps);
-  const desiredMargin =
-    (notional * BPS_DENOM + BigInt(effectiveLev) - 1n) / BigInt(effectiveLev);
-  const minMargin =
-    (notional * BPS_DENOM + BigInt(limits.maxLeverageBps) - 1n) / BigInt(limits.maxLeverageBps);
-  const margin = desiredMargin >= minMargin ? desiredMargin : minMargin;
+  const margin = (notional * BPS_DENOM + BigInt(effectiveLev) - 1n) / BigInt(effectiveLev);
   return {
     notional: parseTokenAmount(notional),
     margin: parseTokenAmount(margin),
@@ -141,41 +160,29 @@ export function createHedgeStrategy(
         };
       }
 
-      if (position) {
-        if (position.side === "long") {
-          return closePos("unexpected long in hedge strategy");
-        }
-        if (health !== null && health >= config.releaseHealth) {
-          return closePos("loan health recovered above release");
-        }
-        return {
-          state,
-          intent: { kind: "hold" },
-          rationale: `keeping short hedge inside hysteresis band (${metrics})`,
-        };
+      if (position?.side === "long") {
+        return closePos("unexpected long in hedge strategy");
+      }
+      if (position && health !== null && health >= config.releaseHealth) {
+        return closePos("loan health recovered above release");
       }
 
+      const covered = `covered=${hedgeCoveragePct(loan, position).toFixed(0)}%`;
       if (health !== null && health < config.triggerHealth) {
-        const targetNotional = collateralValueUsdc(loan.collateralAmount, obs.tick.price);
-        if (targetNotional <= 0n) {
-          return { state, intent: { kind: "hold" }, rationale: `zero collateral value (${metrics})` };
-        }
-        const { notional, margin } = sizeHedgeOrder(
-          targetNotional,
-          config.targetLeverageBps,
-          limits,
+        const order = sizeHedgeOrder(
+          loan, position, obs.tick.price, config.targetLeverageBps, limits,
         );
-        return {
-          state,
-          intent: {
-            kind: "open",
-            market: config.market,
-            side: "short",
-            notional,
-            margin,
-          },
-          rationale: `open short hedge notional=${amountMetric(notional)} margin=${amountMetric(margin)} USDC (target=${amountMetric(targetNotional)}) on loan health below trigger (${metrics})`,
-        };
+        if (order) {
+          const target = collateralValueUsdc(loan.collateralAmount, obs.tick.price);
+          return {
+            state,
+            intent: { kind: "open", market: config.market, side: "short", ...order },
+            rationale: `${position ? "add to" : "open"} short hedge notional=${amountMetric(order.notional)} margin=${amountMetric(order.margin)} USDC (target=${amountMetric(target)}, ${covered}) on loan health below trigger (${metrics})`,
+          };
+        }
+      }
+      if (position) {
+        return { state, intent: { kind: "hold" }, rationale: `keeping short hedge (${covered}, ${metrics})` };
       }
 
       return {
