@@ -27,7 +27,7 @@ it("serves registry metadata, persists selection and rejects active or exposed s
     const post = (path: string, body: object) => fetch(url + path, { method: "POST", body: JSON.stringify(body) });
     const strategies = await (await fetch(url + "/strategies")).json();
     expect(strategies).toMatchObject([
-      { id: "trend" }, { id: "breakout" }, { id: "carry", needs: { perp: true } }, { id: "basis", needs: { spot: true } },
+      { id: "trend" }, { id: "breakout" }, { id: "carry", needs: { perp: true } }, { id: "basis", needs: { spot: true } }, { id: "hedge" },
     ]);
     await engine.createDemoOwner();
     const owner = (action: object) => post("/owner/actions", action);

@@ -2,12 +2,14 @@ import type { ContractId, Strategy } from "../domain.js";
 import { createBasisStrategy } from "./basis.js";
 import { createBreakoutStrategy } from "./breakout.js";
 import { createCarryStrategy } from "./carry.js";
+import { createHedgeStrategy } from "./hedge.js";
 import { createTrendStrategy } from "./trend.js";
 
 export * from "./trend.js";
 export * from "./breakout.js";
 export * from "./carry.js";
 export * from "./basis.js";
+export * from "./hedge.js";
 
 function entry<K extends string, C extends { market: ContractId }, S>(
   id: K, name: string, description: string, needs: { spot: boolean; perp: boolean },
@@ -29,6 +31,8 @@ export const STRATEGIES = {
     { spot: false, perp: true }, createCarryStrategy),
   basis: entry("basis", "SDEX Basis", "Trade a wide gap between the mark and SDEX spot.",
     { spot: true, perp: false }, createBasisStrategy),
+  hedge: entry("hedge", "Loan Protection", "Short collateral delta when Blend loan health drops below trigger.",
+    { spot: false, perp: false }, createHedgeStrategy),
 };
 export type StrategyKind = keyof typeof STRATEGIES;
 
