@@ -1658,3 +1658,75 @@ fn unwind_aborts_when_position_read_fails_for_a_reason_other_than_not_found() {
     assert!(res.is_err(), "unwind must not finalize over an unreadable position");
     assert_eq!(mandate.state().lifecycle, Lifecycle::Killed);
 }
+
+#[test]
+fn withdraw_keeps_one_exec_fee_per_open_perp_side() {
+    let f = Fixture::new(100_000, 0);
+    f.deposit_as_owner(100_000_000);
+    f.set_mode_as(&f.owner, Mode::Normal);
+    let price = dummy_price(&f.env);
+
+    f.open_as_agent(&f.market_id, true, 50_000_000, 20_000_000, 0, &price);
+    f.open_as_agent(&f.market_id, false, 50_000_000, 20_000_000, 0, &price);
+    assert_eq!(f.token().balance(&f.mandate_id), 60_000_000);
+
+    // Two open sides require 200_000 reserve, leaving 59_800_000 withdrawable.
+    let too_much = f
+        .mandate()
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &f.mandate_id,
+                fn_name: "withdraw",
+                args: (59_800_001i128,).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_withdraw(&59_800_001);
+    assert_eq!(too_much, Err(Ok(MandateError::InsufficientBalance)));
+
+    f.mandate()
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &f.mandate_id,
+                fn_name: "withdraw",
+                args: (59_800_000i128,).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .withdraw(&59_800_000);
+    assert_eq!(f.token().balance(&f.mandate_id), 200_000);
+
+    // Closing one side frees its 100_000 reserve.
+    f.reduce_as_agent(&f.market_id, true, i128::MAX, 0, &price);
+    let bal_after_close = f.token().balance(&f.mandate_id);
+    assert_eq!(bal_after_close, 20_200_000);
+
+    let over_one_side = f
+        .mandate()
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &f.mandate_id,
+                fn_name: "withdraw",
+                args: (20_100_001i128,).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_withdraw(&20_100_001);
+    assert_eq!(over_one_side, Err(Ok(MandateError::InsufficientBalance)));
+
+    f.mandate()
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &f.mandate_id,
+                fn_name: "withdraw",
+                args: (20_100_000i128,).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .withdraw(&20_100_000);
+    assert_eq!(f.token().balance(&f.mandate_id), 100_000);
+}

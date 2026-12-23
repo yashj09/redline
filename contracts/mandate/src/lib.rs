@@ -342,6 +342,26 @@ fn read_position_notional(env: &Env, market: &Address, user: &Address, is_long: 
     }
 }
 
+fn open_perp_exec_fee_reserve(env: &Env, venues: &Vec<Venue>, self_addr: &Address) -> i128 {
+    let mut reserve: i128 = 0;
+    for venue in venues.iter() {
+        if let Venue::Perp(market) = venue {
+            let mut open_sides: i128 = 0;
+            if read_position_notional(env, &market, self_addr, true) > 0 {
+                open_sides += 1;
+            }
+            if read_position_notional(env, &market, self_addr, false) > 0 {
+                open_sides += 1;
+            }
+            if open_sides > 0 {
+                let exec_fee = read_market_exec_fee(env, &market);
+                reserve = reserve.saturating_add(exec_fee.saturating_mul(open_sides));
+            }
+        }
+    }
+    reserve
+}
+
 fn order_expiration(env: &Env) -> u32 {
     // Zenex rejects an expiration below the ledger sequence; the max keeps it valid when tests run at timestamp 0.
     let ts_u32 = u32::try_from(env.ledger().timestamp()).unwrap_or(u32::MAX);
@@ -502,7 +522,10 @@ impl MandateContract {
         let token_addr = read_token(&env);
         let token_client = token::Client::new(&env, &token_addr);
         let balance = token_client.balance(&self_addr);
-        if amount > balance {
+        let limits = read_limits(&env);
+        let reserve = open_perp_exec_fee_reserve(&env, &limits.venues, &self_addr);
+        let available = balance.saturating_sub(reserve);
+        if amount > available {
             return Err(MandateError::InsufficientBalance);
         }
 
