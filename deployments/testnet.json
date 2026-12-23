@@ -39,7 +39,7 @@
     "gateFundTrader": "8da7cfecddb52474b5f05ec4fe5a32c55bbfbb932a7b56cec311b4545374e99c",
     "gateOpenHighLev": "2507642b35bf3a8a43b11366529d8618688e38fcab8bb57defea0a8172244bbd",
     "gateLiquidate": "25dd21cd84f241dff277f2004e3cde56b0ab2da1886e3e5ae885ed63c93d5b67",
-    "mandateUpload": "b5142e4cf8654007e92f57e61e3eee08cbdddf0b318cfc64c0c0de848e184499",
+    "mandateUpload": "9b34f1b47bac63ef586a3cb2e4af91a474894a6bcf87cd049ced366484d9eb61",
     "mandateDeployGate": "0e75c7eda6512d7aa049e3a9706e89c0247bb361110ad0f6b451fb8126ea3713",
     "mandateGateDeposit": "ea1b8efba6856f966fa93746d2944ffea2ed76f2018483fe399dde26e958ea16",
     "mandateGateSetModeNormal": "77d1dd379c363bba4c3965ed553411841fea8856793dab272dd55cc17d5af884",
@@ -60,13 +60,29 @@
     "day3OwnerStop": "1c1a65b27fb3e00264ad9ee43e8f96f0549de46a7cad9dfa51b235676c23bc1e",
     "day3OwnerRearm": "c873681a64dc56c9990087b9e3db659f827a27ae53b247a1ec041c5aadf699c8",
     "day3AgentStop": "b1f7c906b8d10ac7e8be38c9d216f5694a664c28b39304a8ec7a10d853d4fe0f",
-    "day3StrangerUnwind": "29e24763928ed1de0069e3c2ff98b27ba1f9611a32645563bf8979a978f013cb"
+    "day3StrangerUnwind": "29e24763928ed1de0069e3c2ff98b27ba1f9611a32645563bf8979a978f013cb",
+    "mandateDeployDay6": "f9ebb354a3c055ad760551c588f20a5ce657cc3a36067c430c97ad57c5fd51d7",
+    "day6Step1Deploy": "f081dbe5473a212853ccaa73dc099b2bc6eedad33dde3d53005c95523a73b15d",
+    "day6Step1Deposit": "a4fd4e60df956728223f8bb85ff5b7d14371f106f78f6d2d90a7f6ea3ad2babb",
+    "day6Step1Arm": "865ec2183d7b44167875aea620b00cdbc925e72757e418685ea4db9989bffdc1",
+    "day6Step1SupplyIdle": "f564b7c440e139abde804108a2339cd13e7f2dd2eaa07450bcc0930f6104f878",
+    "day6Step2OpenFunded": "b35cb2cf14ec4f8de08f506c0f6f1b4c9172dc2cb22e4aedabb95298644ae6ad",
+    "day6Step3Deploy": "8a05530053b3d72c9a947788c247f31a086dce83071751ae3c0baa61d3e5a4c5",
+    "day6Step3Deposit": "e0c612fe461868e098d37a7b7dcd17cc0f4a9fbb7156d1969dbd536e71ed89ac",
+    "day6Step3Arm": "6c2a932fe7be9188d622d9bfc785441a82f908679dc4ff59a32ab127dd80b4f0",
+    "day6Step3OpenLoan": "b55764bb63cef908c9a7ba4a3dd7f1b09901805b061151fb10ecd17141b06653",
+    "day6Step3HedgeOpen": "e296745ff07addfab8eadda79c626c1f5b2c1b84147a11bae3d0d278a782010f",
+    "day6Step4Refinance": "9690af005543d766104a40cb81c2f2602cc260d5b912d993fd55d8cae49bb280",
+    "day6Step5Kill": "8aae46a0b69aaaa01b1dc866bd406212e57e6de7c6a61a03867872383c019215",
+    "day6Step5Unwind": "6b919d7d63c12b1707a4f1ee42cc8704224bb1ab6a0db6d29916d6b80dd32de5"
   },
   "mandate": {
-    "wasmHash": "f11fbd70ec3bd8c866f86bd44fa9598d9ac48a7b3151c7d7f4f575672d891a84",
+    "wasmHash": "323da94af4484fbc17328879b8675cd6ad8a32775cf2c2f9352f24327313906b",
     "instances": {
       "gate": "CCVHJS4CY7GR76WGSJRPBFWVKF4IQ33ANHR7CDBT5D4JBMANDZQA64GW",
-      "day3": "CDFABABG4VHE2QTFKYY3DZC6MXVVCUNCK2LXSU3B6PR24QUALVZZCKSM"
+      "day3": "CDFABABG4VHE2QTFKYY3DZC6MXVVCUNCK2LXSU3B6PR24QUALVZZCKSM",
+      "day6": "CBA5HMWWZY3L4ZUR2ZJNSQKML4ZAHCW77VO33UU4MCUH2RZBXSR64QRB",
+      "day6Idle": "CBRAJPZDNIRGQ3FNGEN6KDGIH3ORGWV3Z3KKR6FRAHQL3UWPYCWASI7B"
     }
   }
 }

@@ -365,30 +365,44 @@ export class StellarClient {
     op: xdr.Operation,
     opts: { classic?: boolean; pollAttempts?: number; fee?: string; timeoutSec?: number } = {},
   ): Promise<TxSubmissionResult> {
-    const acct = await this.server.getAccount(signer.address);
-    const built = new TransactionBuilder(acct, {
-      fee: opts.fee ?? "100000",
-      networkPassphrase: this.networkPassphrase,
-    })
-      .addOperation(op)
-      .setTimeout(opts.timeoutSec ?? 120)
-      .build();
+    const attemptOnce = async (): Promise<TxSubmissionResult> => {
+      const acct = await this.server.getAccount(signer.address);
+      const built = new TransactionBuilder(acct, {
+        fee: opts.fee ?? "100000",
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(op)
+        .setTimeout(opts.timeoutSec ?? 120)
+        .build();
 
-    let prepared: Transaction;
-    if (opts.classic) {
-      prepared = built;
-    } else {
-      const sim = await this.server.simulateTransaction(built);
-      if (rpc.Api.isSimulationError(sim)) {
-        const code = extractContractErrorCode(sim.error);
-        const suffix = code !== null ? ` (${formatContractError(code)})` : "";
-        throw new SimulationError(`Transaction simulation failed${suffix}: ${sim.error}`, sim.error);
+      let prepared: Transaction;
+      if (opts.classic) {
+        prepared = built;
+      } else {
+        const sim = await this.server.simulateTransaction(built);
+        if (rpc.Api.isSimulationError(sim)) {
+          const code = extractContractErrorCode(sim.error);
+          const suffix = code !== null ? ` (${formatContractError(code)})` : "";
+          throw new SimulationError(`Transaction simulation failed${suffix}: ${sim.error}`, sim.error);
+        }
+        prepared = rpc.assembleTransaction(built, sim).build() as Transaction;
       }
-      prepared = rpc.assembleTransaction(built, sim).build() as Transaction;
-    }
 
-    const signed = signer.sign(prepared);
-    return this.sendAndPollTransaction(signed, opts.pollAttempts ?? 45);
+      const signed = signer.sign(prepared);
+      return this.sendAndPollTransaction(signed, opts.pollAttempts ?? 45);
+    };
+
+    const first = await attemptOnce();
+    // Blend skips writing EmisData if simulated in the same ledger timestamp as a prior Blend tx,
+    // causing a footprint miss when the tx lands on the next ledger; one fresh re-simulation resolves it.
+    if (
+      !opts.classic &&
+      first.status === "FAILED" &&
+      first.error?.includes("outside of the footprint")
+    ) {
+      return attemptOnce();
+    }
+    return first;
   }
 
   private async sendAndPollTransaction(
