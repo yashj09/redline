@@ -1145,6 +1145,20 @@ impl MandateContract {
         let debt_shares = positions.liabilities.get(debt_idx).unwrap_or(0);
         let collat_shares = positions.collateral.get(collat_idx).unwrap_or(0);
         let exact_debt = blend::ceil_underlying(debt_shares, debt_res.data.d_rate);
+        for pool in read_idle_pools(&env).iter() {
+            let shortfall = exact_debt - token_client.balance(&self_addr);
+            if shortfall <= 0 {
+                break;
+            }
+            let received = recall_from_pool(&env, &pool, &token_addr, shortfall);
+            if received > 0 {
+                RecallIdleEvent {
+                    pool,
+                    amount: received,
+                }
+                .publish(&env);
+            }
+        }
         if token_client.balance(&self_addr) < exact_debt {
             return Err(MandateError::InsufficientBalance);
         }

@@ -1070,6 +1070,22 @@ fn open_and_close_loan_errors_and_happy_path() {
 }
 
 #[test]
+fn close_loan_recalls_supplied_idle_before_asking_for_a_top_up() {
+    let f = LendingFixture::new();
+    f.set_mode(&f.owner, Mode::Normal);
+    f.open_loan(&f.pool1_id, &f.xlm_id, 8_000_000_000, 550_000_000);
+    f.supply_idle(&f.pool1_id, 549_000_000);
+    let debt = f.mandate().loan().unwrap().debt_amount;
+    let held = f.usdc().balance(&f.mandate_id) + f.mandate().idle_supplied(&f.pool1_id);
+
+    f.close_loan(1_000);
+
+    assert_eq!(f.mandate().loan(), None);
+    let left = f.usdc().balance(&f.mandate_id) + f.mandate().idle_supplied(&f.pool1_id);
+    assert!((left - (held + 1_000 - debt)).abs() <= 2);
+}
+
+#[test]
 #[should_panic]
 fn agent_cannot_open_loan() {
     let f = LendingFixture::new();
