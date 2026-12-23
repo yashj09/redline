@@ -340,3 +340,34 @@ it("runs a keyless shadow round trip with only Coinbase and Horizon GETs and RPC
     vi.useRealTimers();
   }
 });
+
+it("skips ticks while an owner cash flow is held, so it never reads as a loss", async () => {
+  const mandate = makeReplayMandate();
+  const adapter = new SimulatedVenueAdapter({
+    venue: VENUE, initialBalance: parseTokenAmount(200_000_000n), initialMode: "Normal", initialLifecycle: "Active",
+  });
+  const sink = new InMemoryDecisionSink();
+  const runner = new Runner({
+    runMode: "replay", mandate, venue: VENUE, strategy: createTrendStrategy({ market: MARKET }),
+    venueAdapter: adapter, decisionSink: sink,
+    contextSource: { latest: async () => ({ spot: null, perp: null }) },
+  });
+  const price = decimalToPrice18("0.12");
+  const tick = (sec: number): PriceTick => ({
+    feedId: FEED, price, bid: price, ask: price, observedAt: parseUnixSeconds(1_798_000_000 + sec), source: "replay",
+  });
+  await runner.processTick(tick(0));
+  const before = sink.records.length;
+
+  await runner.withTicksHeld(async () => {
+    await runner.processTick(tick(1));
+    expect(sink.records).toHaveLength(before);
+  });
+  await runner.processTick(tick(2));
+  expect(sink.records.length).toBeGreaterThan(before);
+
+  await expect(runner.withTicksHeld(async () => { throw new Error("tx failed"); })).rejects.toThrow("tx failed");
+  const afterFailure = sink.records.length;
+  await runner.processTick(tick(3));
+  expect(sink.records.length).toBeGreaterThan(afterFailure);
+});

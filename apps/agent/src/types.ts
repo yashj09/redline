@@ -59,6 +59,7 @@ export interface LoanRow {
   readonly releaseHealth: number;
   readonly collateralDeltaUsdc: TokenAmount | null;
   readonly hedgeShortNotional: TokenAmount;
+  readonly hedgeCoveragePct: number;
 }
 
 export interface LendingView {

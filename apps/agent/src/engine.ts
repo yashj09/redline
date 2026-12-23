@@ -31,6 +31,7 @@ import {
   collateralValueUsdc,
   computeEquity,
   computePriceBound,
+  hedgeCoveragePct,
   createEphemeralSigner,
   assertTestnet,
   STRATEGIES,
@@ -683,6 +684,7 @@ export class AgentEngine {
             ? collateralValueUsdc(entry.loan.collateralAmount, this.latestTick.price)
             : null,
           hedgeShortNotional: shortPos?.notional ?? parseTokenAmount(0n),
+          hedgeCoveragePct: hedgeCoveragePct(entry.loan, shortPos),
         }
       : null;
 
@@ -1147,7 +1149,7 @@ export class AgentEngine {
       },
     };
 
-    return dispatchOwnerAction(
+    const dispatch = () => dispatchOwnerAction(
       owner.kind,
       action,
       builders,
@@ -1177,6 +1179,12 @@ export class AgentEngine {
         },
       },
     );
+    return this.withTicksHeld("mandateId" in action ? action.mandateId : undefined, dispatch);
+  }
+
+  private withTicksHeld<T>(mandateId: ContractId | undefined, fn: () => Promise<T>): Promise<T> {
+    const runner = mandateId ? this.mandates.get(mandateId)?.runner : null;
+    return runner ? runner.withTicksHeld(fn) : fn();
   }
 
   async submitWalletSignedXdr(
@@ -1191,8 +1199,16 @@ export class AgentEngine {
       this.pendingWalletActions.delete(pendingActionId);
     }
 
-    assertTestnet(this.stellar.networkPassphrase);
-    const res = await this.stellar.submitSignedXdr(signedXdr);
+    return this.withTicksHeld(pending?.mandateId, () => this.landWalletTx(signedXdr, pending));
+  }
+
+  private async landWalletTx(
+    signedXdr: string,
+    pending: PendingOwnerSubmission | undefined,
+  ): Promise<{ status: "submitted"; tx: TxRecord; mandateId?: ContractId }> {
+    const stellar = this.stellar!;
+    assertTestnet(stellar.networkPassphrase);
+    const res = await stellar.submitSignedXdr(signedXdr);
     const tx: TxRecord = {
       at: nowUnix(),
       ...(pending?.mandateId ? { mandateId: pending.mandateId } : {}),

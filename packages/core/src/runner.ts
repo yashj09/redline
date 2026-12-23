@@ -287,6 +287,8 @@ export class Runner<S> {
 
   private strategyState: S;
   private riskState: RiskState | null;
+  private tickHolds = 0;
+  private inFlightTick: Promise<void> = Promise.resolve();
   private decisionSeq = 0;
   private runStartedAt: UnixSeconds | null = null;
   private ticksProcessed = 0;
@@ -498,7 +500,27 @@ export class Runner<S> {
     );
   }
 
+  /**
+   * Skip ticks while an owner cash flow lands and is booked. A tick in between would read the
+   * new balance against the old baselines and trip the loss limits.
+   */
+  async withTicksHeld<T>(fn: () => Promise<T>): Promise<T> {
+    this.tickHolds += 1;
+    try {
+      await this.inFlightTick.catch(() => undefined);
+      return await fn();
+    } finally {
+      this.tickHolds -= 1;
+    }
+  }
+
   async processTick(tick: PriceTick): Promise<void> {
+    if (this.tickHolds > 0) return;
+    this.inFlightTick = this.evaluateTick(tick);
+    return this.inFlightTick;
+  }
+
+  private async evaluateTick(tick: PriceTick): Promise<void> {
     const at = this.clock.now(tick);
     let snapshot: MandateSnapshot;
     let positions: readonly PositionView[];
