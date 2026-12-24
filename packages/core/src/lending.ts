@@ -197,3 +197,102 @@ export function buildRefinancePlan(input: RefinancePlanInput): RefinancePlan {
 export function apr7ToPercent(apr7: bigint): number {
   return Number(apr7) / 100_000;
 }
+
+export const ADOPT_MIN_DEBT_BUFFER = parseTokenAmount(100_000n); // 0.01 USDC
+
+export function computeAdoptDebtLimit(debt: TokenAmount): TokenAmount {
+  const proportional = debt / 1_000n;
+  const buffer = proportional > ADOPT_MIN_DEBT_BUFFER ? proportional : ADOPT_MIN_DEBT_BUFFER;
+  return parseTokenAmount(debt + buffer);
+}
+
+export interface AdoptPlanInput {
+  readonly loan: LoanSnapshot;
+  readonly toPool?: ContractId;
+  readonly sourceDebtReserve: Pick<BlendReserve, "config" | "data">;
+  readonly destDebtReserve: Pick<BlendReserve, "config" | "data">;
+  readonly destCollateralReserve: Pick<BlendReserve, "config" | "data">;
+  readonly destAvailableUsdc: TokenAmount;
+  readonly feedPrice18: Price18;
+  readonly blendOraclePrice18: Price18;
+}
+
+export interface AdoptPlan {
+  readonly fromPool: ContractId;
+  readonly toPool: ContractId;
+  readonly collateralAsset: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debtAmount: TokenAmount;
+  readonly debtLimit: TokenAmount;
+  readonly destAvailableUsdc: TokenAmount;
+  readonly hasLiquidity: boolean;
+  readonly sourceBorrowApr7: bigint;
+  readonly destBorrowApr7: bigint;
+  readonly aprDeltaBps: number;
+  readonly destinationCostsMore: boolean;
+  readonly healthFeed: { readonly before: number; readonly after: number };
+  readonly healthBlend: { readonly before: number; readonly after: number };
+  readonly canExecute: boolean;
+  readonly reason?: string;
+}
+
+export function buildAdoptPlan(input: AdoptPlanInput): AdoptPlan {
+  const fromPool = input.loan.pool;
+  const toPool =
+    input.toPool ?? (fromPool === BLEND_V2_POOL ? BLEND_V2_1_POOL : BLEND_V2_POOL);
+  const debtLimit = computeAdoptDebtLimit(input.loan.debt);
+  const sourceBorrowApr7 = blendBorrowApr(input.sourceDebtReserve);
+  const destBorrowApr7 = blendBorrowApr(input.destDebtReserve);
+  const aprDeltaBps = Number((destBorrowApr7 - sourceBorrowApr7) / 1_000n);
+  const destLoan: LoanSnapshot = {
+    ...input.loan,
+    pool: toPool,
+    debt: debtLimit,
+    cFactor: input.destCollateralReserve.config.c_factor,
+    lFactor: input.destDebtReserve.config.l_factor,
+  };
+  const healthFeed = {
+    before: loanHealth(input.loan, input.feedPrice18),
+    after: loanHealth(destLoan, input.feedPrice18),
+  };
+  const healthBlend = {
+    before: loanHealth(input.loan, input.blendOraclePrice18),
+    after: loanHealth(destLoan, input.blendOraclePrice18),
+  };
+  const hasLiquidity = input.destAvailableUsdc >= debtLimit;
+
+  let canExecute = true;
+  let reason: string | undefined;
+  if (fromPool === toPool) {
+    canExecute = false;
+    reason = "Destination pool must differ from source pool";
+  } else if (!input.destDebtReserve.config.enabled || !input.destCollateralReserve.config.enabled) {
+    canExecute = false;
+    reason = "Destination pool reserve is disabled";
+  } else if (!hasLiquidity) {
+    canExecute = false;
+    reason = "Destination pool does not have enough USDC liquidity for the flash loan";
+  } else if (healthBlend.after <= 1.0) {
+    canExecute = false;
+    reason = "Destination pool health factor would be at or below 1.0";
+  }
+
+  return {
+    fromPool,
+    toPool,
+    collateralAsset: input.loan.collateral,
+    collateralAmount: input.loan.collateralAmount,
+    debtAmount: input.loan.debt,
+    debtLimit,
+    destAvailableUsdc: input.destAvailableUsdc,
+    hasLiquidity,
+    sourceBorrowApr7,
+    destBorrowApr7,
+    aprDeltaBps,
+    destinationCostsMore: destBorrowApr7 > sourceBorrowApr7,
+    healthFeed,
+    healthBlend,
+    canExecute,
+    ...(reason ? { reason } : {}),
+  };
+}

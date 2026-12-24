@@ -22,6 +22,7 @@ export interface DeploymentRecord {
     readonly market: string;
     readonly vault: string;
     readonly router: string;
+    readonly adopter?: string;
   };
   readonly oracleKind: "zenex" | "fallback";
   readonly txs: Record<string, string>;

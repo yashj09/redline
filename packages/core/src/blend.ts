@@ -282,6 +282,146 @@ export async function readMandateIdleSupplies(
   return amounts.filter((entry) => entry.amount > 0n);
 }
 
+export type WalletBlendLoan =
+  | { readonly kind: "adoptable"; readonly loan: LoanSnapshot }
+  | { readonly kind: "unsupported"; readonly pool: ContractId; readonly reason: string };
+
+export function blendAvailableLiquidity(
+  reserve: Pick<BlendReserve, "config" | "data">,
+  poolTokenBalance: TokenAmount,
+): TokenAmount {
+  const totalSupply = (reserve.data.b_supply * reserve.data.b_rate) / RATE_SCALAR;
+  const totalLiab = ceilDiv(reserve.data.d_supply * reserve.data.d_rate, RATE_SCALAR);
+  const maxUtil = reserve.config.max_util ?? Number(FACTOR_SCALAR);
+  // Leave a 2% utilization buffer below max_util so interest accrual does not hit the ceiling.
+  const safeMaxUtil = BigInt(Math.max(0, maxUtil - 200_000));
+  const utilCap = (totalSupply * safeMaxUtil) / FACTOR_SCALAR;
+  const utilHeadroom = utilCap > totalLiab ? utilCap - totalLiab : 0n;
+  const available = utilHeadroom < poolTokenBalance ? utilHeadroom : poolTokenBalance;
+  return parseTokenAmount(available);
+}
+
+export function classifyWalletBlendPosition(input: {
+  readonly pool: ContractId;
+  readonly positions: BlendPoolPositions;
+  readonly reserveList: readonly ContractId[];
+  readonly usdc: ContractId;
+  readonly reservesByAsset: ReadonlyMap<ContractId, BlendReserve>;
+  readonly observedAt: UnixSeconds;
+}): WalletBlendLoan | null {
+  const { pool, positions, reserveList, usdc, reservesByAsset, observedAt } = input;
+  const collatEntries = Object.entries(positions.collateral)
+    .map(([k, v]) => [Number(k), v] as const)
+    .filter(([, v]) => v > 0n);
+  const liabEntries = Object.entries(positions.liabilities)
+    .map(([k, v]) => [Number(k), v] as const)
+    .filter(([, v]) => v > 0n);
+
+  if (collatEntries.length === 0 && liabEntries.length === 0) {
+    return null;
+  }
+  if (liabEntries.length === 0) {
+    return { kind: "unsupported", pool, reason: "Collateral position has no active debt" };
+  }
+  if (liabEntries.length > 1) {
+    return { kind: "unsupported", pool, reason: "Loans with multiple debt assets cannot be adopted" };
+  }
+  const [debtIdx, debtShares] = liabEntries[0]!;
+  const debtAsset = reserveList[debtIdx];
+  if (!debtAsset || debtAsset !== usdc) {
+    return { kind: "unsupported", pool, reason: "Only USDC-denominated debt can be adopted" };
+  }
+  if (collatEntries.length === 0) {
+    return { kind: "unsupported", pool, reason: "Debt position has no collateral" };
+  }
+  if (collatEntries.length > 1) {
+    return { kind: "unsupported", pool, reason: "Loans with multiple collateral assets cannot be adopted" };
+  }
+  const [collatIdx, collatShares] = collatEntries[0]!;
+  const collatAsset = reserveList[collatIdx];
+  if (!collatAsset || collatAsset === usdc) {
+    return { kind: "unsupported", pool, reason: "Collateral must be a non-USDC asset" };
+  }
+
+  const debtReserve = reservesByAsset.get(debtAsset);
+  const collatReserve = reservesByAsset.get(collatAsset);
+  if (!debtReserve || !collatReserve) {
+    return { kind: "unsupported", pool, reason: "Pool reserve metadata is unavailable" };
+  }
+
+  const collateralAmount = parseTokenAmount(
+    (collatShares * collatReserve.data.b_rate) / RATE_SCALAR,
+  );
+  const debt = parseTokenAmount(ceilDiv(debtShares * debtReserve.data.d_rate, RATE_SCALAR));
+  if (collateralAmount <= 0n || debt <= 0n) {
+    return { kind: "unsupported", pool, reason: "Position balance rounds to zero" };
+  }
+
+  return {
+    kind: "adoptable",
+    loan: {
+      pool,
+      collateral: collatAsset,
+      collateralAmount,
+      debt,
+      cFactor: collatReserve.config.c_factor,
+      lFactor: debtReserve.config.l_factor,
+      observedAt,
+    },
+  };
+}
+
+export async function readWalletLoans(
+  stellar: StellarClient,
+  wallet: AccountId,
+  usdc: ContractId,
+  opts: {
+    readonly pools?: readonly { readonly name: string; readonly id: ContractId }[];
+    readonly observedAt?: UnixSeconds;
+  } = {},
+): Promise<WalletBlendLoan[]> {
+  const pools = opts.pools ?? BLEND_TESTNET_POOLS;
+  const observedAt =
+    opts.observedAt ?? ((Math.floor(Date.now() / 1000) as unknown) as UnixSeconds);
+
+  const results: WalletBlendLoan[] = [];
+  for (const pool of pools) {
+    const [positions, rawReserveList] = await Promise.all([
+      readBlendPositions(stellar, pool.id, wallet),
+      stellar.readContract<string[]>(pool.id, "get_reserve_list"),
+    ]);
+    const hasCollat = Object.values(positions.collateral).some((v) => v > 0n);
+    const hasLiab = Object.values(positions.liabilities).some((v) => v > 0n);
+    if (!hasCollat && !hasLiab) continue;
+
+    const reserveList = rawReserveList.map(parseContractId);
+    const neededAssets = new Set<ContractId>();
+    for (const k of [...Object.keys(positions.collateral), ...Object.keys(positions.liabilities)]) {
+      const asset = reserveList[Number(k)];
+      if (asset) neededAssets.add(asset);
+    }
+    const reservesByAsset = new Map<ContractId, BlendReserve>();
+    await Promise.all(
+      [...neededAssets].map(async (asset) => {
+        reservesByAsset.set(asset, await readBlendReserve(stellar, pool.id, asset));
+      }),
+    );
+
+    const classified = classifyWalletBlendPosition({
+      pool: pool.id,
+      positions,
+      reserveList,
+      usdc,
+      reservesByAsset,
+      observedAt,
+    });
+    if (classified) {
+      results.push(classified);
+    }
+  }
+  return results;
+}
+
 export { PRICE_SCALE as BLEND_PRICE_SCALE };
 const DEFAULT_COLLATERAL_XLM = parseTokenAmount(9_500n * STROOPS);
 const DEFAULT_MAX_BORROW_USDC = parseTokenAmount(2_000n * STROOPS);

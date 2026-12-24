@@ -398,6 +398,21 @@ export class MandateClient {
     return this.contract.call("refinance", scAddress(toPool), scAddress(receiver));
   }
 
+  buildAdoptLoanOp(
+    fromPool: ContractId,
+    toPool: ContractId,
+    receiver: ContractId,
+    debtLimit: TokenAmount,
+  ): xdr.Operation {
+    return this.contract.call(
+      "adopt_loan",
+      scAddress(fromPool),
+      scAddress(toPool),
+      scAddress(receiver),
+      scI128(debtLimit),
+    );
+  }
+
   async deposit(owner: Signer, amount: TokenAmount): Promise<TxSubmissionResult> {
     return this.stellar.submitOperation(owner, this.buildDepositOp(amount));
   }
@@ -490,6 +505,19 @@ export class MandateClient {
     receiver: ContractId,
   ): Promise<TxSubmissionResult> {
     return this.stellar.submitOperation(agent, this.buildRefinanceOp(toPool, receiver));
+  }
+
+  async adoptLoan(
+    owner: Signer,
+    fromPool: ContractId,
+    toPool: ContractId,
+    receiver: ContractId,
+    debtLimit: TokenAmount,
+  ): Promise<TxSubmissionResult> {
+    return this.stellar.submitOperation(
+      owner,
+      this.buildAdoptLoanOp(fromPool, toPool, receiver, debtLimit),
+    );
   }
 
   async openUnchecked(agent: Signer, args: OpenOrderArgs): Promise<TxSubmissionResult> {

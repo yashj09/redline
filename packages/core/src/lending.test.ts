@@ -5,8 +5,10 @@ import {
   BLEND_V2_POOL,
   PORTAGE_TESTNET_RECEIVER,
   TESTNET_XLM_SAC,
+  blendAvailableLiquidity,
   blendBorrowApr,
   blendSupplyApr,
+  classifyWalletBlendPosition,
   type BlendReserve,
 } from "./blend.js";
 import {
@@ -25,7 +27,9 @@ import {
   type Venue,
 } from "./domain.js";
 import {
+  buildAdoptPlan,
   buildRefinancePlan,
+  computeAdoptDebtLimit,
   evaluateIdlePolicy,
   loanHealth,
   recallForReduce,
@@ -38,7 +42,7 @@ import {
   encodeVenueScVal,
 } from "./mandate.js";
 import { decimalToPrice18 } from "./prices/decimal.js";
-import { StellarClient } from "./stellar.js";
+import { MANDATE_ERROR_NAMES, StellarClient } from "./stellar.js";
 import { evaluateVerdict } from "./verdict.js";
 import { computeEquity } from "./venues/pnl.js";
 
@@ -453,5 +457,203 @@ describe("recallForReduce", () => {
     expect(recallForReduce(parseTokenAmount(0n), supply(5_000_000n), FEE)?.intent.amount).toBe(5_000_000n);
     expect(recallForReduce(FEE, supply(42_480_000n), FEE)).toBeNull();
     expect(recallForReduce(parseTokenAmount(0n), [], FEE)).toBeNull();
+  });
+});
+
+describe("adopt-loan plan, wallet loan classification, and ScVal encoding", () => {
+  const EURC = parseContractId("CC7SOTBVUZE2JA65MEHBTIQNSNX52YZFRFDUAUTICHRC4GTWWQGA7E4W");
+  const ADOPTER = parseContractId("CCJN74YBZSM463JSQCEXBP4Q4VTAMHG3PRDQTV5FNHO5W67UT347PCVV");
+
+  it("computes debtLimit as debt + max(debt / 1000, 0.01 USDC)", () => {
+    // 50 USDC -> 50 / 1000 = 0.05 USDC > 0.01 USDC
+    expect(computeAdoptDebtLimit(parseTokenAmount(500_000_000n))).toBe(parseTokenAmount(500_500_000n));
+    // 5 USDC -> 5 / 1000 = 0.005 USDC < 0.01 USDC -> uses 0.01 USDC floor
+    expect(computeAdoptDebtLimit(parseTokenAmount(50_000_000n))).toBe(parseTokenAmount(50_100_000n));
+  });
+
+  it("classifies adoptable and unsupported wallet Blend positions as a discriminated union", () => {
+    const reserveList = [TESTNET_XLM_SAC, TOKEN, EURC] as const;
+    const xlmRes = makeReserve(TESTNET_XLM_SAC, 0, 5_000_000, 100_000n, 50_000n, 10_000_000n, 9_000_000, 9_500_000);
+    const usdcRes = makeReserve(TOKEN, 1, 7_000_000, 100_000n, 50_000n, 10_000_000n, 9_500_000, 9_500_000);
+    const eurcRes = makeReserve(EURC, 2, 7_000_000, 100_000n, 50_000n, 10_000_000n);
+    const reservesByAsset = new Map([
+      [TESTNET_XLM_SAC, xlmRes],
+      [TOKEN, usdcRes],
+      [EURC, eurcRes],
+    ]);
+    const observedAt = parseUnixSeconds(1_798_000_000);
+
+    // Supply-only position is not a loan -> null
+    expect(
+      classifyWalletBlendPosition({
+        pool: BLEND_V2_POOL,
+        positions: { supply: { 1: 500_000_000n }, collateral: {}, liabilities: {} },
+        reserveList,
+        usdc: TOKEN,
+        reservesByAsset,
+        observedAt,
+      }),
+    ).toBeNull();
+
+    // Standard single XLM collateral + single USDC debt (with unrelated supply) -> adoptable
+    const adoptable = classifyWalletBlendPosition({
+      pool: BLEND_V2_POOL,
+      positions: {
+        supply: { 1: 100_000_000n },
+        collateral: { 0: 8_000_000_000n },
+        liabilities: { 1: 550_000_000n },
+      },
+      reserveList,
+      usdc: TOKEN,
+      reservesByAsset,
+      observedAt,
+    });
+    expect(adoptable?.kind).toBe("adoptable");
+    if (adoptable?.kind === "adoptable") {
+      expect(adoptable.loan.pool).toBe(BLEND_V2_POOL);
+      expect(adoptable.loan.collateral).toBe(TESTNET_XLM_SAC);
+      expect(adoptable.loan.collateralAmount).toBe(parseTokenAmount(8_000_000_000n));
+      expect(adoptable.loan.debt).toBe(parseTokenAmount(550_000_000n));
+    }
+
+    // Two debts -> unsupported
+    const twoDebts = classifyWalletBlendPosition({
+      pool: BLEND_V2_POOL,
+      positions: { supply: {}, collateral: { 0: 8_000_000_000n }, liabilities: { 1: 500_000_000n, 2: 100_000_000n } },
+      reserveList,
+      usdc: TOKEN,
+      reservesByAsset,
+      observedAt,
+    });
+    expect(twoDebts).toEqual({
+      kind: "unsupported",
+      pool: BLEND_V2_POOL,
+      reason: "Loans with multiple debt assets cannot be adopted",
+    });
+
+    // Two collaterals -> unsupported
+    const twoCollats = classifyWalletBlendPosition({
+      pool: BLEND_V2_POOL,
+      positions: { supply: {}, collateral: { 0: 8_000_000_000n, 2: 100_000_000n }, liabilities: { 1: 500_000_000n } },
+      reserveList,
+      usdc: TOKEN,
+      reservesByAsset,
+      observedAt,
+    });
+    expect(twoCollats?.kind).toBe("unsupported");
+
+    // Non-USDC debt -> unsupported
+    const nonUsdcDebt = classifyWalletBlendPosition({
+      pool: BLEND_V2_POOL,
+      positions: { supply: {}, collateral: { 0: 8_000_000_000n }, liabilities: { 2: 500_000_000n } },
+      reserveList,
+      usdc: TOKEN,
+      reservesByAsset,
+      observedAt,
+    });
+    expect(nonUsdcDebt?.kind).toBe("unsupported");
+
+    // USDC collateral -> unsupported
+    const usdcCollat = classifyWalletBlendPosition({
+      pool: BLEND_V2_POOL,
+      positions: { supply: {}, collateral: { 1: 8_000_000_000n }, liabilities: { 1: 500_000_000n } },
+      reserveList,
+      usdc: TOKEN,
+      reservesByAsset,
+      observedAt,
+    });
+    expect(usdcCollat?.kind).toBe("unsupported");
+
+    // Collateral without debt -> unsupported
+    const noDebt = classifyWalletBlendPosition({
+      pool: BLEND_V2_POOL,
+      positions: { supply: {}, collateral: { 0: 8_000_000_000n }, liabilities: {} },
+      reserveList,
+      usdc: TOKEN,
+      reservesByAsset,
+      observedAt,
+    });
+    expect(noDebt?.kind).toBe("unsupported");
+  });
+
+  it("builds a pure adopt plan with target pool selection, after-health on debtLimit, and liquidity check", () => {
+    const srcDebt = makeReserve(TOKEN, 1, 7_000_000, 100_000_000_000n, 50_000_000_000n, 10_000_000n);
+    const dstDebt = makeReserve(TOKEN, 1, 7_000_000, 100_000_000_000n, 85_000_000_000n, 20_000_000n);
+    const dstCollat = makeReserve(TESTNET_XLM_SAC, 0, 5_000_000, 100_000_000_000n, 50_000_000_000n, 10_000_000n, 9_000_000, 9_500_000);
+
+    const available = blendAvailableLiquidity(dstDebt, parseTokenAmount(50_000_000_000n));
+    expect(available).toBeGreaterThan(0n);
+
+    const plan = buildAdoptPlan({
+      loan: SAMPLE_LOAN,
+      sourceDebtReserve: srcDebt,
+      destDebtReserve: dstDebt,
+      destCollateralReserve: dstCollat,
+      destAvailableUsdc: available,
+      feedPrice18: decimalToPrice18("0.12"),
+      blendOraclePrice18: decimalToPrice18("0.42"),
+    });
+
+    expect(plan.fromPool).toBe(BLEND_V2_POOL);
+    expect(plan.toPool).toBe(BLEND_V2_1_POOL);
+    expect(plan.debtLimit).toBe(parseTokenAmount(550_550_000n));
+    expect(plan.destinationCostsMore).toBe(true);
+    expect(plan.hasLiquidity).toBe(true);
+    expect(plan.canExecute).toBe(true);
+    // Health after uses debtLimit (slightly higher than debt), so after < before when factors match.
+    expect(plan.healthFeed.after).toBeLessThan(plan.healthFeed.before);
+    expect(plan.healthBlend.after).toBeLessThan(plan.healthBlend.before);
+
+    // Reverse direction (V2.1 -> V2) picks V2 automatically.
+    const reversePlan = buildAdoptPlan({
+      loan: { ...SAMPLE_LOAN, pool: BLEND_V2_1_POOL },
+      sourceDebtReserve: dstDebt,
+      destDebtReserve: srcDebt,
+      destCollateralReserve: dstCollat,
+      destAvailableUsdc: parseTokenAmount(10_000_000_000n),
+      feedPrice18: decimalToPrice18("0.12"),
+      blendOraclePrice18: decimalToPrice18("0.42"),
+    });
+    expect(reversePlan.toPool).toBe(BLEND_V2_POOL);
+    expect(reversePlan.destinationCostsMore).toBe(false);
+    expect(reversePlan.canExecute).toBe(true);
+
+    // Insufficient destination liquidity disables execution.
+    const illiquid = buildAdoptPlan({
+      loan: SAMPLE_LOAN,
+      sourceDebtReserve: srcDebt,
+      destDebtReserve: dstDebt,
+      destCollateralReserve: dstCollat,
+      destAvailableUsdc: parseTokenAmount(100_000_000n),
+      feedPrice18: decimalToPrice18("0.12"),
+      blendOraclePrice18: decimalToPrice18("0.42"),
+    });
+    expect(illiquid.hasLiquidity).toBe(false);
+    expect(illiquid.canExecute).toBe(false);
+    expect(illiquid.reason).toContain("liquidity");
+  });
+
+  it("encodes adopt_loan op and includes error names 19 and 20", () => {
+    expect(MANDATE_ERROR_NAMES[19]).toBe("UnsupportedLoan");
+    expect(MANDATE_ERROR_NAMES[20]).toBe("DebtAboveLimit");
+
+    const client = new MandateClient(new StellarClient(), MANDATE_ID);
+    const op = client.buildAdoptLoanOp(
+      BLEND_V2_POOL,
+      BLEND_V2_1_POOL,
+      ADOPTER,
+      parseTokenAmount(550_550_000n),
+    );
+    const body = op.body;
+    if (body.type !== "invokeHostFunction") throw new Error("not invokeHostFunction");
+    const hostFn = body.value.hostFunction;
+    if (hostFn.type !== "hostFunctionTypeInvokeContract") throw new Error("not invokeContract");
+    expect(hostFn.value.functionName.toString()).toBe("adopt_loan");
+    expect(hostFn.value.args.map((a) => scValToNative(a))).toEqual([
+      BLEND_V2_POOL,
+      BLEND_V2_1_POOL,
+      ADOPTER,
+      550_550_000n,
+    ]);
   });
 });
