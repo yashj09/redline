@@ -244,6 +244,16 @@ export function AdoptLoanCard({
                       </Alert>
                     )}
 
+                    {selectedStrategy.strategyKind !== "hedge" && (
+                      <Alert>
+                        <InfoIcon />
+                        <AlertTitle>This Strategy Will Not Hedge the Loan</AlertTitle>
+                        <AlertDescription>
+                          Only Loan Protection opens a hedge. Once adopted, collateral price moves count toward this Mandate&apos;s loss limits.
+                        </AlertDescription>
+                      </Alert>
+                    )}
+
                     {entry.reason && (
                       <Alert>
                         <InfoIcon />
