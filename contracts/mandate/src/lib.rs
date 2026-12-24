@@ -114,6 +114,8 @@ pub enum MandateError {
     LoanExists = 16,
     NoLoan = 17,
     RefinanceIncomplete = 18,
+    UnsupportedLoan = 19,
+    DebtAboveLimit = 20,
 }
 
 #[contracttype]
@@ -236,6 +238,16 @@ pub struct RefinanceEvent {
     pub to: Address,
     pub debt: i128,
     pub collateral: i128,
+}
+
+#[contractevent(topics = ["adopt_loan"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdoptLoanEvent {
+    pub from_pool: Address,
+    pub to_pool: Address,
+    pub collateral: Address,
+    pub collateral_amount: i128,
+    pub debt_limit: i128,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,6 +461,19 @@ fn has_positive_entries(map: &Map<u32, i128>) -> bool {
         }
     }
     false
+}
+
+fn single_positive_entry(map: &Map<u32, i128>) -> Result<(u32, i128), MandateError> {
+    let mut found: Option<(u32, i128)> = None;
+    for (idx, val) in map.iter() {
+        if val > 0 {
+            if found.is_some() {
+                return Err(MandateError::UnsupportedLoan);
+            }
+            found = Some((idx, val));
+        }
+    }
+    found.ok_or(MandateError::UnsupportedLoan)
 }
 
 fn bump_instance(env: &Env) {
@@ -1355,6 +1380,151 @@ impl MandateContract {
             to: to_pool,
             debt: exact_debt,
             collateral: collat_amount,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn adopt_loan(
+        env: Env,
+        from_pool: Address,
+        to_pool: Address,
+        receiver: Address,
+        debt_limit: i128,
+    ) -> Result<(), MandateError> {
+        let owner = read_owner(&env);
+        owner.require_auth();
+        if read_lifecycle(&env) != Lifecycle::Active {
+            return Err(MandateError::NotActive);
+        }
+
+        let limits = read_limits(&env);
+        if env.ledger().sequence() >= limits.expires_at_ledger {
+            return Err(MandateError::Expired);
+        }
+        if !is_lending_allowed(&limits.venues, &to_pool) {
+            return Err(MandateError::VenueNotAllowed);
+        }
+        if read_loan(&env).is_some() {
+            return Err(MandateError::LoanExists);
+        }
+        if from_pool == to_pool || debt_limit <= 0 {
+            return Err(MandateError::InvalidLimits);
+        }
+
+        let self_addr = env.current_contract_address();
+        let token_addr = read_token(&env);
+        let src = blend::PoolClient::new(&env, &from_pool);
+        let positions = src.get_positions(&owner);
+        let assets = src.get_reserve_list();
+
+        let (debt_idx, debt_shares) = single_positive_entry(&positions.liabilities)?;
+        let debt_asset = assets.get(debt_idx).ok_or(MandateError::UnsupportedLoan)?;
+        if debt_asset != token_addr {
+            return Err(MandateError::UnsupportedLoan);
+        }
+
+        let (collat_idx, collat_shares) = single_positive_entry(&positions.collateral)?;
+        let collat_asset = assets.get(collat_idx).ok_or(MandateError::UnsupportedLoan)?;
+        if collat_asset == token_addr {
+            return Err(MandateError::UnsupportedLoan);
+        }
+
+        let debt_res = src.get_reserve(&token_addr);
+        let collat_res = src.get_reserve(&collat_asset);
+        let exact_debt = blend::ceil_underlying(debt_shares, debt_res.data.d_rate);
+        let collat_amount = blend::floor_underlying(collat_shares, collat_res.data.b_rate);
+        if exact_debt <= 0 || collat_amount <= 0 {
+            return Err(MandateError::UnsupportedLoan);
+        }
+        if exact_debt > debt_limit {
+            return Err(MandateError::DebtAboveLimit);
+        }
+
+        let current_ledger = env.ledger().sequence();
+        token::Client::new(&env, &collat_asset).approve(
+            &self_addr,
+            &to_pool,
+            &collat_amount,
+            &current_ledger,
+        );
+
+        let _: Val = env.invoke_contract(
+            &receiver,
+            &Symbol::new(&env, "begin"),
+            vec![
+                &env,
+                self_addr.into_val(&env),
+                owner.into_val(&env),
+                from_pool.into_val(&env),
+            ],
+        );
+
+        // authorize_as_current_contract applies only to the next contract call (flash_loan).
+        env.authorize_as_current_contract(vec![
+            &env,
+            InvokerContractAuthEntry::Contract(SubContractInvocation {
+                context: ContractContext {
+                    contract: receiver.clone(),
+                    fn_name: Symbol::new(&env, "exec_op"),
+                    args: vec![
+                        &env,
+                        self_addr.into_val(&env),
+                        token_addr.into_val(&env),
+                        debt_limit.into_val(&env),
+                        0i128.into_val(&env),
+                    ],
+                },
+                sub_invocations: Vec::new(&env),
+            }),
+        ]);
+
+        let flash = blend::FlashLoan {
+            amount: debt_limit,
+            asset: token_addr.clone(),
+            contract: receiver,
+        };
+        let dest_requests: Vec<blend::Request> = vec![
+            &env,
+            blend::Request {
+                address: collat_asset.clone(),
+                amount: collat_amount,
+                request_type: blend::SUPPLY_COLLATERAL,
+            },
+        ];
+
+        let dest = blend::PoolClient::new(&env, &to_pool);
+        let dest_pos = dest.flash_loan(&self_addr, &flash, &dest_requests);
+
+        let src_after = src.get_positions(&owner);
+        if has_positive_entries(&src_after.liabilities)
+            || has_positive_entries(&src_after.collateral)
+        {
+            return Err(MandateError::RefinanceIncomplete);
+        }
+
+        let dest_debt_idx = blend::reserve_index(&env, &dest.get_reserve(&token_addr));
+        let dest_collat_idx = blend::reserve_index(&env, &dest.get_reserve(&collat_asset));
+        if dest_pos.liabilities.get(dest_debt_idx).unwrap_or(0) <= 0
+            || dest_pos.collateral.get(dest_collat_idx).unwrap_or(0) <= 0
+        {
+            return Err(MandateError::RefinanceIncomplete);
+        }
+
+        env.storage().instance().set(
+            &DataKey::Loan,
+            &LoanRecord {
+                pool: to_pool.clone(),
+                collateral: collat_asset.clone(),
+            },
+        );
+        bump_instance(&env);
+        AdoptLoanEvent {
+            from_pool,
+            to_pool,
+            collateral: collat_asset,
+            collateral_amount: collat_amount,
+            debt_limit,
         }
         .publish(&env);
         Ok(())

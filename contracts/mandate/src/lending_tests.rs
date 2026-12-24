@@ -53,6 +53,12 @@ impl MockBlendPool {
             .set(&MockPoolKey::SkipDestMint, &skip);
     }
 
+    pub fn seed_position(env: Env, user: Address, pos: blend::Positions) {
+        env.storage()
+            .persistent()
+            .set(&MockPoolKey::Positions(user), &pos);
+    }
+
     pub fn withdraw_count(env: Env) -> u32 {
         env.storage()
             .instance()
@@ -260,7 +266,9 @@ impl MockBlendPool {
         requests: Vec<blend::Request>,
     ) -> blend::Positions {
         from.require_auth();
-        spender.require_auth();
+        if spender != from {
+            spender.require_auth();
+        }
         Self::apply_requests(&env, &from, &spender, &to, &requests, false)
     }
 
@@ -272,7 +280,9 @@ impl MockBlendPool {
         requests: Vec<blend::Request>,
     ) -> blend::Positions {
         from.require_auth();
-        spender.require_auth();
+        if spender != from {
+            spender.require_auth();
+        }
         Self::apply_requests(&env, &from, &spender, &to, &requests, true)
     }
 
@@ -1417,4 +1427,441 @@ fn set_limits_venue_in_use_all_three_cases() {
         Venue::Refinancer(f.receiver_id.clone()),
     ])
     .is_ok());
+}
+
+fn open_wallet_loan_on_pool(
+    f: &LendingFixture,
+    pool_id: &Address,
+    collat_amt: i128,
+    borrow_amt: i128,
+) {
+    let requests = vec![
+        &f.env,
+        blend::Request {
+            address: f.xlm_id.clone(),
+            amount: collat_amt,
+            request_type: blend::SUPPLY_COLLATERAL,
+        },
+        blend::Request {
+            address: f.usdc_id.clone(),
+            amount: borrow_amt,
+            request_type: blend::BORROW,
+        },
+    ];
+    MockBlendPoolClient::new(&f.env, pool_id)
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: pool_id,
+                fn_name: "submit",
+                args: (&f.owner, &f.owner, &f.owner, &requests).into_val(&f.env),
+                sub_invokes: &[MockAuthInvoke {
+                    contract: &f.xlm_id,
+                    fn_name: "transfer",
+                    args: (&f.owner, pool_id, collat_amt).into_val(&f.env),
+                    sub_invokes: &[],
+                }],
+            },
+        }])
+        .submit(&f.owner, &f.owner, &f.owner, &requests);
+}
+
+fn adopt_with_exact_auth(
+    f: &LendingFixture,
+    from_pool: &Address,
+    to_pool: &Address,
+    adopter_id: &Address,
+    debt_limit: i128,
+) {
+    let src = MockBlendPoolClient::new(&f.env, from_pool);
+    let pos = src.get_positions(&f.owner);
+    let collat_shares = pos.collateral.get(0).unwrap();
+    let collat_rate = src.get_reserve(&f.xlm_id).data.b_rate;
+    let requests = vec![
+        &f.env,
+        blend::Request {
+            address: f.usdc_id.clone(),
+            amount: debt_limit,
+            request_type: blend::REPAY,
+        },
+        blend::Request {
+            address: f.xlm_id.clone(),
+            amount: blend::withdrawal_limit(collat_shares, collat_rate),
+            request_type: blend::WITHDRAW_COLLATERAL,
+        },
+    ];
+    f.mandate()
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &f.mandate_id,
+                fn_name: "adopt_loan",
+                args: (from_pool, to_pool, adopter_id, debt_limit).into_val(&f.env),
+                sub_invokes: &[MockAuthInvoke {
+                    contract: from_pool,
+                    fn_name: "submit_with_allowance",
+                    args: (&f.owner, adopter_id, &f.mandate_id, &requests).into_val(&f.env),
+                    sub_invokes: &[],
+                }],
+            },
+        }])
+        .adopt_loan(from_pool, to_pool, adopter_id, &debt_limit);
+}
+
+#[test]
+fn adopt_loan_happy_path_with_real_adopter_and_exact_auth_tree() {
+    use soroban_sdk::testutils::Events as _;
+
+    let f = LendingFixture::new();
+    let adopter_id = f.env.register(redline_adopter::AdopterContract, ());
+
+    // Owner opens a regular wallet loan on pool1 (800 XLM / 55 USDC).
+    open_wallet_loan_on_pool(&f, &f.pool1_id, 8_000_000_000, 550_000_000);
+
+    // Owner also holds non-collateral supply on pool1; adoption must leave it untouched.
+    let supply_reqs = vec![
+        &f.env,
+        blend::Request {
+            address: f.usdc_id.clone(),
+            amount: 100_000_000,
+            request_type: blend::SUPPLY,
+        },
+    ];
+    f.pool1()
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &f.pool1_id,
+                fn_name: "submit",
+                args: (&f.owner, &f.owner, &f.owner, &supply_reqs).into_val(&f.env),
+                sub_invokes: &[MockAuthInvoke {
+                    contract: &f.usdc_id,
+                    fn_name: "transfer",
+                    args: (&f.owner, &f.pool1_id, 100_000_000i128).into_val(&f.env),
+                    sub_invokes: &[],
+                }],
+            },
+        }])
+        .submit(&f.owner, &f.owner, &f.owner, &supply_reqs);
+    let supply_shares_before = f.pool1().get_positions(&f.owner).supply.get(1).unwrap();
+
+    let src_pos = f.pool1().get_positions(&f.owner);
+    let debt_res = f.pool1().get_reserve(&f.usdc_id);
+    let collat_res = f.pool1().get_reserve(&f.xlm_id);
+    let exact_debt = blend::ceil_underlying(src_pos.liabilities.get(1).unwrap(), debt_res.data.d_rate);
+    let expected_collat =
+        blend::floor_underlying(src_pos.collateral.get(0).unwrap(), collat_res.data.b_rate);
+    let buffer = 550_000i128; // ~0.1% buffer
+    let debt_limit = exact_debt + buffer;
+
+    // Mandate is still in Stopped mode — adopt_loan works in any mode.
+    assert_eq!(f.mandate().state().mode, Mode::Stopped);
+    adopt_with_exact_auth(&f, &f.pool1_id, &f.pool2_id, &adopter_id, debt_limit);
+
+    // Verify adopt_loan event was published by the Mandate contract.
+    let adopt_topic = soroban_sdk::xdr::ScVal::Symbol(
+        soroban_sdk::xdr::ScSymbol("adopt_loan".try_into().unwrap()),
+    );
+    let mandate_events = f.env.events().all().filter_by_contract(&f.mandate_id);
+    let has_adopt_event = mandate_events.events().iter().any(|ev| match &ev.body {
+        soroban_sdk::xdr::ContractEventBody::V0(v0) => v0.topics.first() == Some(&adopt_topic),
+    });
+    assert!(has_adopt_event, "expected adopt_loan event");
+
+    // Wallet has no collateral or liabilities left on pool1, while supply stays intact.
+    let src_after = f.pool1().get_positions(&f.owner);
+    assert!(src_after.collateral.is_empty());
+    assert!(src_after.liabilities.is_empty());
+    assert_eq!(src_after.supply.get(1), Some(supply_shares_before));
+
+    // Mandate owns the loan on pool2 with matching collateral and debt == debt_limit (within 1-2 stroop rounding).
+    let view = f.mandate().loan().expect("adopted loan should exist");
+    assert_eq!(view.pool, f.pool2_id);
+    assert_eq!(view.collateral, f.xlm_id);
+    assert!((view.collateral_amount - expected_collat).abs() <= 2);
+    assert!((view.debt_amount - debt_limit).abs() <= 2);
+
+    // Adopter ends with 0 USDC and surplus stayed in the Mandate as idle USDC.
+    assert_eq!(f.usdc().balance(&adopter_id), 0);
+    assert_eq!(f.usdc().balance(&f.mandate_id), buffer);
+}
+
+#[test]
+#[should_panic]
+fn agent_cannot_call_adopt_loan() {
+    let f = LendingFixture::new();
+    let adopter_id = f.env.register(redline_adopter::AdopterContract, ());
+    open_wallet_loan_on_pool(&f, &f.pool1_id, 8_000_000_000, 550_000_000);
+    f.set_mode(&f.owner, Mode::Normal);
+
+    f.mandate()
+        .mock_auths(&[MockAuth {
+            address: &f.agent,
+            invoke: &MockAuthInvoke {
+                contract: &f.mandate_id,
+                fn_name: "adopt_loan",
+                args: (&f.pool1_id, &f.pool2_id, &adopter_id, 600_000_000i128).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .adopt_loan(&f.pool1_id, &f.pool2_id, &adopter_id, &600_000_000);
+}
+
+#[test]
+#[should_panic]
+fn stranger_cannot_call_adopt_loan() {
+    let f = LendingFixture::new();
+    let adopter_id = f.env.register(redline_adopter::AdopterContract, ());
+    open_wallet_loan_on_pool(&f, &f.pool1_id, 8_000_000_000, 550_000_000);
+
+    f.mandate()
+        .mock_auths(&[MockAuth {
+            address: &f.stranger,
+            invoke: &MockAuthInvoke {
+                contract: &f.mandate_id,
+                fn_name: "adopt_loan",
+                args: (&f.pool1_id, &f.pool2_id, &adopter_id, 600_000_000i128).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .adopt_loan(&f.pool1_id, &f.pool2_id, &adopter_id, &600_000_000);
+}
+
+#[test]
+fn adopt_loan_all_error_paths() {
+    let f = LendingFixture::new();
+    let adopter_id = f.env.register(redline_adopter::AdopterContract, ());
+
+    let try_adopt = |from_pool: &Address, to_pool: &Address, limit: i128| {
+        f.mandate()
+            .mock_auths(&[MockAuth {
+                address: &f.owner,
+                invoke: &MockAuthInvoke {
+                    contract: &f.mandate_id,
+                    fn_name: "adopt_loan",
+                    args: (from_pool, to_pool, &adopter_id, limit).into_val(&f.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_adopt_loan(from_pool, to_pool, &adopter_id, &limit)
+    };
+
+    // No loan on from_pool -> UnsupportedLoan
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, 600_000_000),
+        Err(Ok(MandateError::UnsupportedLoan))
+    );
+
+    // Same pool -> InvalidLimits
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool1_id, 600_000_000),
+        Err(Ok(MandateError::InvalidLimits))
+    );
+
+    // Non-positive debt_limit -> InvalidLimits
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, 0),
+        Err(Ok(MandateError::InvalidLimits))
+    );
+
+    // Non-allowlisted to_pool -> VenueNotAllowed
+    let bad_pool = Address::generate(&f.env);
+    assert_eq!(
+        try_adopt(&f.pool1_id, &bad_pool, 600_000_000),
+        Err(Ok(MandateError::VenueNotAllowed))
+    );
+
+    // Open wallet loan on pool1
+    open_wallet_loan_on_pool(&f, &f.pool1_id, 8_000_000_000, 550_000_000);
+    let src_pos = f.pool1().get_positions(&f.owner);
+    let exact_debt = blend::ceil_underlying(
+        src_pos.liabilities.get(1).unwrap(),
+        f.pool1().get_reserve(&f.usdc_id).data.d_rate,
+    );
+
+    // DebtAboveLimit when debt_limit < exact_debt
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, exact_debt - 1),
+        Err(Ok(MandateError::DebtAboveLimit))
+    );
+
+    // Expired
+    f.env.ledger().with_mut(|l| l.sequence_number = 1_000);
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, exact_debt + 1_000_000),
+        Err(Ok(MandateError::Expired))
+    );
+    f.env.ledger().with_mut(|l| l.sequence_number = 100);
+
+    // Two debts on from_pool -> UnsupportedLoan
+    let mut two_liab = Map::new(&f.env);
+    two_liab.set(0u32, 100_000_000i128);
+    two_liab.set(1u32, 100_000_000i128);
+    let mut one_collat = Map::new(&f.env);
+    one_collat.set(0u32, 1_000_000_000i128);
+    f.pool1().seed_position(
+        &f.owner,
+        &blend::Positions {
+            collateral: one_collat.clone(),
+            liabilities: two_liab,
+            supply: Map::new(&f.env),
+        },
+    );
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, 600_000_000),
+        Err(Ok(MandateError::UnsupportedLoan))
+    );
+
+    // Debt in non-settlement asset (XLM instead of USDC) -> UnsupportedLoan
+    let mut xlm_liab = Map::new(&f.env);
+    xlm_liab.set(0u32, 100_000_000i128);
+    f.pool1().seed_position(
+        &f.owner,
+        &blend::Positions {
+            collateral: one_collat,
+            liabilities: xlm_liab,
+            supply: Map::new(&f.env),
+        },
+    );
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, 600_000_000),
+        Err(Ok(MandateError::UnsupportedLoan))
+    );
+
+    // Collateral == settlement token (USDC) -> UnsupportedLoan
+    let mut usdc_collat = Map::new(&f.env);
+    usdc_collat.set(1u32, 1_000_000_000i128);
+    let mut usdc_liab = Map::new(&f.env);
+    usdc_liab.set(1u32, 100_000_000i128);
+    f.pool1().seed_position(
+        &f.owner,
+        &blend::Positions {
+            collateral: usdc_collat,
+            liabilities: usdc_liab,
+            supply: Map::new(&f.env),
+        },
+    );
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, 600_000_000),
+        Err(Ok(MandateError::UnsupportedLoan))
+    );
+
+    // Restore valid wallet position on pool1 and test RefinanceIncomplete when dest skips mint
+    f.pool1().seed_position(&f.owner, &src_pos);
+    f.pool2().set_skip_dest_mint(&true);
+    let collat_shares = src_pos.collateral.get(0).unwrap();
+    let collat_rate = f.pool1().get_reserve(&f.xlm_id).data.b_rate;
+    let debt_limit = exact_debt + 1_000_000;
+    let requests = vec![
+        &f.env,
+        blend::Request {
+            address: f.usdc_id.clone(),
+            amount: debt_limit,
+            request_type: blend::REPAY,
+        },
+        blend::Request {
+            address: f.xlm_id.clone(),
+            amount: blend::withdrawal_limit(collat_shares, collat_rate),
+            request_type: blend::WITHDRAW_COLLATERAL,
+        },
+    ];
+    let res_inc = f
+        .mandate()
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &f.mandate_id,
+                fn_name: "adopt_loan",
+                args: (&f.pool1_id, &f.pool2_id, &adopter_id, debt_limit).into_val(&f.env),
+                sub_invokes: &[MockAuthInvoke {
+                    contract: &f.pool1_id,
+                    fn_name: "submit_with_allowance",
+                    args: (&f.owner, &adopter_id, &f.mandate_id, &requests).into_val(&f.env),
+                    sub_invokes: &[],
+                }],
+            },
+        }])
+        .try_adopt_loan(&f.pool1_id, &f.pool2_id, &adopter_id, &debt_limit);
+    assert_eq!(res_inc, Err(Ok(MandateError::RefinanceIncomplete)));
+    f.pool2().set_skip_dest_mint(&false);
+
+    // LoanExists when Mandate already has a loan
+    f.open_loan(&f.pool2_id, &f.xlm_id, 1_000_000_000, 100_000_000);
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, debt_limit),
+        Err(Ok(MandateError::LoanExists))
+    );
+
+    // NotActive when Killed
+    f.kill();
+    assert_eq!(
+        try_adopt(&f.pool1_id, &f.pool2_id, debt_limit),
+        Err(Ok(MandateError::NotActive))
+    );
+}
+
+#[test]
+fn adopted_loan_supports_close_loan_refinance_and_unwind() {
+    // 1. close_loan on an adopted loan
+    {
+        let f = LendingFixture::new();
+        let adopter_id = f.env.register(redline_adopter::AdopterContract, ());
+        let owner_xlm_start = f.xlm().balance(&f.owner);
+        open_wallet_loan_on_pool(&f, &f.pool1_id, 8_000_000_000, 550_000_000);
+        let src_pos = f.pool1().get_positions(&f.owner);
+        let exact_debt = blend::ceil_underlying(
+            src_pos.liabilities.get(1).unwrap(),
+            f.pool1().get_reserve(&f.usdc_id).data.d_rate,
+        );
+        adopt_with_exact_auth(&f, &f.pool1_id, &f.pool2_id, &adopter_id, exact_debt + 500_000);
+
+        let adopted = f.mandate().loan().unwrap();
+        let top_up = adopted.debt_amount - f.usdc().balance(&f.mandate_id) + 1_000_000;
+        f.close_loan(top_up);
+        assert_eq!(f.mandate().loan(), None);
+        assert!(f.xlm().balance(&f.owner) >= owner_xlm_start - 4);
+    }
+
+    // 2. refinance on an adopted loan (adopt pool2 -> pool1, then refinance pool1 -> pool2)
+    {
+        let f = LendingFixture::new();
+        let adopter_id = f.env.register(redline_adopter::AdopterContract, ());
+        open_wallet_loan_on_pool(&f, &f.pool2_id, 8_000_000_000, 550_000_000);
+        let src_pos = f.pool2().get_positions(&f.owner);
+        let exact_debt = blend::ceil_underlying(
+            src_pos.liabilities.get(1).unwrap(),
+            f.pool2().get_reserve(&f.usdc_id).data.d_rate,
+        );
+        adopt_with_exact_auth(&f, &f.pool2_id, &f.pool1_id, &adopter_id, exact_debt + 500_000);
+        assert_eq!(f.mandate().loan().unwrap().pool, f.pool1_id);
+
+        f.set_mode(&f.owner, Mode::Normal);
+        f.refinance(&f.pool2_id, &f.receiver_id);
+        assert_eq!(f.mandate().loan().unwrap().pool, f.pool2_id);
+        assert!(f.pool1().get_positions(&f.mandate_id).liabilities.is_empty());
+    }
+
+    // 3. unwind on an adopted loan
+    {
+        let f = LendingFixture::new();
+        let adopter_id = f.env.register(redline_adopter::AdopterContract, ());
+        let owner_xlm_start = f.xlm().balance(&f.owner);
+        open_wallet_loan_on_pool(&f, &f.pool1_id, 8_000_000_000, 550_000_000);
+        let src_pos = f.pool1().get_positions(&f.owner);
+        let exact_debt = blend::ceil_underlying(
+            src_pos.liabilities.get(1).unwrap(),
+            f.pool1().get_reserve(&f.usdc_id).data.d_rate,
+        );
+        adopt_with_exact_auth(&f, &f.pool1_id, &f.pool2_id, &adopter_id, exact_debt + 500_000);
+
+        // Owner deposits USDC to cover the adopted loan debt + unwind bounty, then kills.
+        f.deposit(600_000_000);
+        f.kill();
+        let to_owner = f.unwind(&Map::new(&f.env));
+        assert_eq!(f.mandate().state().lifecycle, Lifecycle::Unwound);
+        assert_eq!(f.mandate().loan(), None);
+        assert_eq!(f.usdc().balance(&f.stranger), 1_000_000);
+        assert!(to_owner > 0);
+        assert!(f.xlm().balance(&f.owner) >= owner_xlm_start - 4);
+    }
 }

@@ -11,4 +11,5 @@ redline-blend = { path = "../blend" }
 soroban-sdk = { workspace = true }
 
 [dev-dependencies]
+redline-adopter = { path = "../adopter" }
 soroban-sdk = { workspace = true, features = ["testutils"] }

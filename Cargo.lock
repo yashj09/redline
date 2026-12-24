@@ -1413,6 +1413,7 @@ dependencies = [
 name = "redline-mandate"
 version = "0.1.0"
 dependencies = [
+ "redline-adopter",
  "redline-blend",
  "soroban-sdk",
 ]
