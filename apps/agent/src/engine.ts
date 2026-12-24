@@ -23,9 +23,11 @@ import {
   TESTNET_XLM_SAC,
   adjustRiskStateForCashFlow,
   apr7ToPercent,
+  blendAvailableLiquidity,
   blendBorrowApr,
   blendPoolName,
   blendSupplyApr,
+  buildAdoptPlan,
   buildDeployMandateOperation,
   buildRefinancePlan,
   collateralValueUsdc,
@@ -50,6 +52,7 @@ import {
   loadReportSignerSeed,
   loadRiskStateFile,
   loanHealth,
+  loanNetValueUsdc,
   parseAccountId,
   parseBps,
   parseContractId,
@@ -66,6 +69,7 @@ import {
   readMandateIdleSupplies,
   readMandateLoanSnapshot,
   readRecentDecisions,
+  readWalletLoans,
   readZenexPositions,
   saveRiskStateFile,
   stellarCliSigner,
@@ -113,6 +117,8 @@ import {
   saveMandateConfig,
 } from "./store.js";
 import type {
+  AdoptPlanEntryView,
+  AdoptPlanResponseView,
   ConsoleMeta,
   ConsoleState,
   FeedView,
@@ -642,6 +648,9 @@ export class AgentEngine {
       currentLedger: this.currentLedger,
       lendingPools: BLEND_TESTNET_POOLS.map((p) => ({ id: p.id, name: p.name })),
       refinancer: PORTAGE_TESTNET_RECEIVER,
+      adopter: this.deployment.contracts.adopter
+        ? parseContractId(this.deployment.contracts.adopter)
+        : null,
       collateralAsset: TESTNET_XLM_SAC,
     };
   }
@@ -1147,6 +1156,31 @@ export class AgentEngine {
           },
         };
       },
+      "adopt-loan": (a) => {
+        const entry = this.requireMandate(a.mandateId);
+        const adopterRaw = this.deployment.contracts.adopter;
+        if (!adopterRaw) {
+          throw new Error("deployments/testnet.json is missing contracts.adopter");
+        }
+        const adopter = parseContractId(adopterRaw);
+        const priorIdle = entry.idleBalance;
+        return {
+          op: entry.client!.buildAdoptLoanOp(a.fromPool, a.toPool, adopter, a.debtLimit),
+          label: `adopt_loan ${blendPoolName(a.fromPool)} -> ${blendPoolName(a.toPool)}`,
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            await this.refreshLiveState();
+            if (entry.loan && this.latestTick) {
+              const surplus =
+                entry.idleBalance > priorIdle
+                  ? parseTokenAmount(entry.idleBalance - priorIdle)
+                  : parseTokenAmount(0n);
+              const cashFlow = computeAdoptCashFlow(entry.loan, surplus, this.latestTick.price);
+              await this.onDepositConfirmed(a.mandateId, cashFlow);
+            }
+          },
+        };
+      },
     };
 
     const dispatch = () => dispatchOwnerAction(
@@ -1359,10 +1393,122 @@ export class AgentEngine {
       case "open-loan":
       case "close-loan":
       case "recall-idle":
+      case "adopt-loan":
         throw new Error(
           `Lending action '${action.kind}' is only available in live mode with Blend testnet venues`,
         );
     }
+  }
+
+  async getAdoptPlan(mandateId: ContractId): Promise<AdoptPlanResponseView> {
+    if (this.runMode !== "live" || !this.stellar) {
+      throw new Error("Adopt plan is only available in live mode on Stellar Testnet");
+    }
+    if (!this.owner) {
+      throw new Error("Connect an owner or create a demo owner first");
+    }
+    const entry = this.requireMandate(mandateId);
+    const stellar = this.stellar;
+    const usdc = parseContractId(this.deployment.token);
+    const adopter = this.deployment.contracts.adopter
+      ? parseContractId(this.deployment.contracts.adopter)
+      : null;
+    const { closeTime } = await stellar.latestLedger();
+    const walletLoans = await readWalletLoans(stellar, this.owner.address, usdc, {
+      observedAt: closeTime,
+    });
+    if (walletLoans.length === 0) {
+      return {
+        mandateId,
+        owner: this.owner.address,
+        adopter,
+        loans: [],
+      };
+    }
+
+    const tick = this.latestTick ?? (await fetchLiveXlmPrice(this.venue.feedId));
+    const entries: AdoptPlanEntryView[] = [];
+    for (const item of walletLoans) {
+      if (item.kind === "unsupported") {
+        entries.push({
+          kind: "unsupported",
+          pool: item.pool,
+          poolName: blendPoolName(item.pool),
+          reason: item.reason,
+        });
+        continue;
+      }
+
+      const fromPool = item.loan.pool;
+      const toPool = fromPool === BLEND_V2_POOL ? BLEND_V2_1_POOL : BLEND_V2_POOL;
+      const [srcDebtRes, dstDebtRes, dstCollatRes, dstPoolUsdcBal, blendPx] = await Promise.all([
+        readBlendReserve(stellar, fromPool, usdc),
+        readBlendReserve(stellar, toPool, usdc),
+        readBlendReserve(stellar, toPool, item.loan.collateral),
+        stellar.tokenBalance(usdc, toPool),
+        readBlendOraclePrice18(stellar, BLEND_TESTNET_ORACLE, item.loan.collateral),
+      ]);
+      const destAvailableUsdc = blendAvailableLiquidity(dstDebtRes, dstPoolUsdcBal);
+      const plan = buildAdoptPlan({
+        loan: item.loan,
+        toPool,
+        sourceDebtReserve: srcDebtRes,
+        destDebtReserve: dstDebtRes,
+        destCollateralReserve: dstCollatRes,
+        destAvailableUsdc,
+        feedPrice18: tick.price,
+        blendOraclePrice18: blendPx,
+      });
+
+      const toPoolAllowed = entry.mandate.limits.venues.some(
+        (v) => v.kind === "lending" && v.pool === toPool,
+      );
+      let canExecute = plan.canExecute;
+      let reason = plan.reason;
+      if (!adopter) {
+        canExecute = false;
+        reason = "Adopter contract is not configured in deployments/testnet.json";
+      } else if (entry.mandate.lifecycle !== "Active") {
+        canExecute = false;
+        reason = `Mandate must be Active (currently ${entry.mandate.lifecycle})`;
+      } else if (entry.loan !== null) {
+        canExecute = false;
+        reason = "Mandate already has an active Blend loan";
+      } else if (!toPoolAllowed) {
+        canExecute = false;
+        reason = `Mandate limits do not allow destination pool ${blendPoolName(toPool)}`;
+      }
+
+      entries.push({
+        kind: "adoptable",
+        fromPool: plan.fromPool,
+        fromPoolName: blendPoolName(plan.fromPool),
+        toPool: plan.toPool,
+        toPoolName: blendPoolName(plan.toPool),
+        receiver: adopter,
+        collateralAsset: plan.collateralAsset,
+        collateralAmount: plan.collateralAmount,
+        debtAmount: plan.debtAmount,
+        debtLimit: plan.debtLimit,
+        destAvailableUsdc: plan.destAvailableUsdc,
+        hasLiquidity: plan.hasLiquidity,
+        sourceBorrowAprPct: apr7ToPercent(plan.sourceBorrowApr7),
+        destBorrowAprPct: apr7ToPercent(plan.destBorrowApr7),
+        aprDeltaBps: plan.aprDeltaBps,
+        destinationCostsMore: plan.destinationCostsMore,
+        healthFeed: plan.healthFeed,
+        healthBlend: plan.healthBlend,
+        canExecute,
+        ...(reason ? { reason } : {}),
+      });
+    }
+
+    return {
+      mandateId,
+      owner: this.owner.address,
+      adopter,
+      loans: entries,
+    };
   }
 
   async getRefinancePlan(
@@ -1963,6 +2109,14 @@ export class AgentEngine {
       bountyPaid,
     };
   }
+}
+
+export function computeAdoptCashFlow(
+  adoptedLoan: Pick<LoanSnapshot, "collateralAmount" | "debt">,
+  surplusUsdc: TokenAmount,
+  price18: Price18,
+): TokenAmount {
+  return parseTokenAmount(loanNetValueUsdc(adoptedLoan, price18) + surplusUsdc);
 }
 
 export function defaultLimitsForm(): LimitsForm {

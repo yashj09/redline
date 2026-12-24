@@ -94,6 +94,45 @@ export interface RefinancePlanView {
   readonly reason?: string;
 }
 
+export interface AdoptableLoanPlanView {
+  readonly kind: "adoptable";
+  readonly fromPool: ContractId;
+  readonly fromPoolName: string;
+  readonly toPool: ContractId;
+  readonly toPoolName: string;
+  readonly receiver: ContractId | null;
+  readonly collateralAsset: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debtAmount: TokenAmount;
+  readonly debtLimit: TokenAmount;
+  readonly destAvailableUsdc: TokenAmount;
+  readonly hasLiquidity: boolean;
+  readonly sourceBorrowAprPct: number;
+  readonly destBorrowAprPct: number;
+  readonly aprDeltaBps: number;
+  readonly destinationCostsMore: boolean;
+  readonly healthFeed: { readonly before: number; readonly after: number };
+  readonly healthBlend: { readonly before: number; readonly after: number };
+  readonly canExecute: boolean;
+  readonly reason?: string;
+}
+
+export interface UnsupportedWalletLoanView {
+  readonly kind: "unsupported";
+  readonly pool: ContractId;
+  readonly poolName: string;
+  readonly reason: string;
+}
+
+export type AdoptPlanEntryView = AdoptableLoanPlanView | UnsupportedWalletLoanView;
+
+export interface AdoptPlanResponseView {
+  readonly mandateId: ContractId;
+  readonly owner: AccountId;
+  readonly adopter: ContractId | null;
+  readonly loans: readonly AdoptPlanEntryView[];
+}
+
 export interface StrategyRow {
   readonly mandateId: ContractId;
   readonly strategy: StrategyId;
@@ -173,6 +212,13 @@ export type OwnerAction =
       readonly mandateId: ContractId;
       readonly pool: ContractId;
       readonly amount: TokenAmount | "all";
+    }
+  | {
+      readonly kind: "adopt-loan";
+      readonly mandateId: ContractId;
+      readonly fromPool: ContractId;
+      readonly toPool: ContractId;
+      readonly debtLimit: TokenAmount;
     };
 
 export type OwnerActionResult =
@@ -207,5 +253,6 @@ export interface ConsoleMeta {
   readonly currentLedger: number;
   readonly lendingPools: readonly { readonly id: ContractId; readonly name: string }[];
   readonly refinancer: ContractId;
+  readonly adopter: ContractId | null;
   readonly collateralAsset: ContractId;
 }

@@ -187,6 +187,22 @@ function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
             ? "all"
             : parseTokenAmount(body.amount as string | number | bigint),
       };
+    case "adopt-loan":
+      if (
+        typeof body.mandateId !== "string" ||
+        typeof body.fromPool !== "string" ||
+        typeof body.toPool !== "string" ||
+        body.debtLimit === undefined
+      ) {
+        throw new HttpError(400, "adopt-loan requires mandateId, fromPool, toPool, and debtLimit");
+      }
+      return {
+        kind: "adopt-loan",
+        mandateId: parseContractId(body.mandateId),
+        fromPool: parseContractId(body.fromPool),
+        toPool: parseContractId(body.toPool),
+        debtLimit: parseTokenAmount(body.debtLimit as string | number | bigint),
+      };
     default:
       throw new HttpError(400, `Unsupported OwnerAction kind: ${String(kind)}`);
   }
@@ -371,6 +387,16 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
           parseContractId(mandateParam),
           toPoolParam ? parseContractId(toPoolParam) : undefined,
         );
+        sendJson(res, 200, plan);
+        return;
+      }
+
+      if (method === "GET" && path === "/api/lending/adopt-plan") {
+        const mandateParam = url.searchParams.get("mandate");
+        if (!mandateParam) {
+          throw new HttpError(400, "mandate query param is required");
+        }
+        const plan = await engine.getAdoptPlan(parseContractId(mandateParam));
         sendJson(res, 200, plan);
         return;
       }
