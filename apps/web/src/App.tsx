@@ -8,6 +8,7 @@ import {
   WalletIcon,
 } from "lucide-react";
 import { ActivityLogCard } from "@/components/activity-log-card";
+import { AdoptLoanCard } from "@/components/adopt-loan-card";
 import { IdleMarginCard } from "@/components/idle-margin-card";
 import { LoanProtectionCard } from "@/components/loan-protection-card";
 import { MandateSetupCard } from "@/components/mandate-setup-card";
@@ -26,6 +27,7 @@ import {
   connectWalletOwnerApi,
   createDemoOwner,
   executeRefinanceApi,
+  explainDecisionApi,
   fetchConsoleMeta,
   fetchConsoleState,
   fetchDecisions,
@@ -46,6 +48,7 @@ import {
   formatUsdc,
   parseConsoleState,
   parseDecisionView,
+  parseExplanationEvent,
   parseFeedView,
   parseTxRecord,
   price18ToNumber,
@@ -80,7 +83,9 @@ export function App() {
   } | null>(null);
   const [lastUnwind, setLastUnwind] = useState<UnwindResult | null>(null);
   const [lastRefinanceTx, setLastRefinanceTx] = useState<TxRecord | null>(null);
+  const [lastAdoptTx, setLastAdoptTx] = useState<TxRecord | null>(null);
   const [pendingRecallPool, setPendingRecallPool] = useState<ContractId | null>(null);
+  const [explainingDecisionId, setExplainingDecisionId] = useState<string | null>(null);
 
   const selectedMandateRef = useRef<ContractId | null>(null);
   selectedMandateRef.current = selectedMandateId;
@@ -193,6 +198,20 @@ export function App() {
         });
       } catch {
         // Ignore malformed decision
+      }
+    });
+
+    es.addEventListener("explanation", (ev) => {
+      if (!active) return;
+      try {
+        const update = parseExplanationEvent(JSON.parse((ev as MessageEvent).data));
+        setDecisions((prev) =>
+          prev.map((d) =>
+            d.id === update.decisionId ? { ...d, explanation: update.explanation } : d,
+          ),
+        );
+      } catch {
+        // Ignore malformed explanation event
       }
     });
 
@@ -412,6 +431,48 @@ export function App() {
       setState(res.state);
     });
 
+  const handleAdoptLoan = (
+    mandateId: ContractId,
+    fromPool: ContractId,
+    toPool: ContractId,
+    debtLimitStroops: string,
+  ) =>
+    runAction("adopt-loan", async () => {
+      const ownerAddr = state?.owner?.address;
+      if (!ownerAddr) throw new Error("No owner connected.");
+      const res = await submitOwnerAction(
+        {
+          kind: "adopt-loan",
+          mandateId,
+          fromPool,
+          toPool,
+          debtLimit: debtLimitStroops,
+        },
+        ownerAddr,
+      );
+      setLastAdoptTx(res.tx);
+      if (res.tx.status !== "SUCCESS") {
+        throw new Error(res.tx.error ?? "Adopt loan failed");
+      }
+      const next = await fetchConsoleState();
+      setState(next);
+    });
+
+  const handleExplainDecision = async (mandateId: ContractId, decisionId: string) => {
+    setErrorBanner(null);
+    setExplainingDecisionId(decisionId);
+    try {
+      const res = await explainDecisionApi(mandateId, decisionId);
+      setDecisions((prev) =>
+        prev.map((d) => (d.id === res.decisionId ? { ...d, explanation: res.explanation } : d)),
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExplainingDecisionId(null);
+    }
+  };
+
   const activeScenario =
     state?.feed?.source === "scenario" ? (state.feed.scenario ?? "scenario") : null;
   const isBusy = busyAction !== null;
@@ -578,7 +639,7 @@ export function App() {
               hasSelectedMandate={Boolean(selectedStrategy)}
             />
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               <IdleMarginCard
                 runMode={state.runMode}
                 selectedStrategy={selectedStrategy}
@@ -597,6 +658,16 @@ export function App() {
                 }
                 onOpenLoan={handleOpenLoan}
                 onCloseLoan={handleCloseLoan}
+              />
+              <AdoptLoanCard
+                runMode={state.runMode}
+                hasOwner={Boolean(state.owner)}
+                ownerAddress={state.owner?.address ?? null}
+                selectedStrategy={selectedStrategy}
+                busy={isBusy}
+                adopting={busyAction === "adopt-loan"}
+                lastAdoptTx={lastAdoptTx}
+                onAdoptLoan={handleAdoptLoan}
               />
               <RefinanceCard
                 runMode={state.runMode}
@@ -627,7 +698,13 @@ export function App() {
               />
             </div>
 
-            <ActivityLogCard decisions={decisions} txs={state.txs} />
+            <ActivityLogCard
+              decisions={decisions}
+              txs={state.txs}
+              aiEnabled={Boolean(meta?.ai.enabled)}
+              explainingDecisionId={explainingDecisionId}
+              onExplainDecision={handleExplainDecision}
+            />
           </>
         )}
       </main>

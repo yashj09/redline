@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   formatXlm,
+  parseAdoptPlanResponse,
   parseConsoleState,
   parseDecisionView,
+  parseDraftResponse,
+  parseExplanationEvent,
   parseRefinancePlan,
   parseTokenAmount,
 } from "./wire.js";
@@ -120,5 +123,93 @@ describe("web lending wire parsers", () => {
       outcome: { kind: "skipped" },
     });
     expect(supplyDec.intentSummary).toBe("supply_idle 14.00 USDC");
+  });
+
+  it("parses AdoptPlanResponseView, DraftResponseView, and Decision explanations", () => {
+    const adoptPlan = parseAdoptPlanResponse({
+      mandateId: VALID_MANDATE,
+      owner: VALID_OWNER,
+      adopter: RECEIVER,
+      loans: [
+        {
+          kind: "adoptable",
+          fromPool: V2_POOL,
+          fromPoolName: "TestnetV2",
+          toPool: V2_1_POOL,
+          toPoolName: "TestnetV2.1",
+          receiver: RECEIVER,
+          collateralAsset: XLM_SAC,
+          collateralAmount: "8000000000",
+          debtAmount: "550000000",
+          debtLimit: "550550000",
+          destAvailableUsdc: "100000000000",
+          hasLiquidity: true,
+          sourceBorrowAprPct: 31.5,
+          destBorrowAprPct: 22.1,
+          aprDeltaBps: -940,
+          destinationCostsMore: false,
+          healthFeed: { before: 1.5, after: 1.498 },
+          healthBlend: { before: 5.2, after: 5.19 },
+          canExecute: true,
+        },
+        {
+          kind: "unsupported",
+          pool: V2_1_POOL,
+          poolName: "TestnetV2.1",
+          reason: "Multiple debt assets are not supported",
+        },
+      ],
+    });
+    expect(adoptPlan.loans).toHaveLength(2);
+    expect(adoptPlan.loans[0]?.kind).toBe("adoptable");
+    expect(adoptPlan.loans[1]?.kind).toBe("unsupported");
+
+    const draft = parseDraftResponse({
+      strategyKind: "hedge",
+      limits: {
+        maxOrderNotional: "600000000",
+        maxPositionNotional: "1200000000",
+        maxLeverageBps: 30_000,
+        expiresInLedgers: 17_280,
+        heartbeatLedgers: 12,
+        unwindBounty: "1000000",
+        maxDailyLoss: "120000000",
+        maxDrawdownBps: 1_000,
+        includeLending: true,
+        includeRefinancer: false,
+      },
+      deposit: "350000000",
+      defaulted: ["heartbeatLedgers"],
+      notes: ["Sized for loan protection."],
+      provider: "anthropic",
+      model: "claude-opus-5-6",
+    });
+    expect(draft.deposit).toBe(350_000_000n);
+    expect(draft.limits.maxOrderNotional).toBe(600_000_000n);
+
+    const expEvent = parseExplanationEvent({
+      mandateId: VALID_MANDATE,
+      decisionId: "d-2",
+      explanation: { text: "Opened a short hedge.", source: "ai" },
+    });
+    expect(expEvent.explanation).toEqual({ text: "Opened a short hedge.", source: "ai" });
+
+    const decWithExp = parseDecisionView({
+      id: "d-3",
+      at: 1_798_000_000,
+      mandate: VALID_MANDATE,
+      runMode: "paper",
+      observation: {
+        mode: "Normal",
+        equity: "200000000",
+        tick: { price: "120000000000000000", source: "live" },
+      },
+      intent: { kind: "hold" },
+      rationale: "flat",
+      explanation: { text: "Held without trading.", source: "template" },
+      verdict: { kind: "allowed" },
+      outcome: { kind: "skipped" },
+    });
+    expect(decWithExp.explanation).toEqual({ text: "Held without trading.", source: "template" });
   });
 });

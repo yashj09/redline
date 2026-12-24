@@ -1,6 +1,7 @@
 import { StrategyPicker } from "@/components/strategy-picker";
 import { useEffect, useState } from "react";
-import { ShieldPlusIcon } from "lucide-react";
+import { InfoIcon, ShieldPlusIcon, SparklesIcon } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -23,13 +24,23 @@ import {
 import {
   InputGroup,
   InputGroupAddon,
+  InputGroupButton,
   InputGroupInput,
   InputGroupText,
+  InputGroupTextarea,
 } from "@/components/ui/input-group";
+import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import type { LimitsPayload } from "@/lib/api";
-import { parseUsdcInputToTokenAmount, shortAddress, type ConsoleMeta, type StrategyOption } from "@/lib/wire";
+import { draftMandateApi, type LimitsPayload } from "@/lib/api";
+import {
+  parseUsdcInputToTokenAmount,
+  shortAddress,
+  type ConsoleMeta,
+  type DraftResponseView,
+  type StrategyOption,
+  type TokenAmount,
+} from "@/lib/wire";
 
 interface MandateSetupCardProps {
   readonly meta: ConsoleMeta | null;
@@ -151,6 +162,29 @@ function validateForm(values: FormValues): {
   };
 }
 
+const FIELD_LABELS: Readonly<Record<string, string>> = {
+  strategyKind: "Strategy",
+  deposit: "Initial Deposit",
+  maxOrderNotional: "Max Order",
+  maxPositionNotional: "Max Position",
+  maxLeverageBps: "Max Leverage",
+  expiresInLedgers: "Expiry",
+  heartbeatLedgers: "Heartbeat",
+  unwindBounty: "Unwind Bounty",
+  maxDailyLoss: "Max Daily Loss",
+  maxDrawdownBps: "Max Drawdown",
+  includeLending: "Blend Pools",
+  includeRefinancer: "Portage Refinancer",
+};
+
+const ALL_DRAFT_FIELDS = Object.keys(FIELD_LABELS);
+
+function stroopsToInputString(amount: TokenAmount): string {
+  const whole = amount / 10_000_000n;
+  const frac = (amount % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole.toString();
+}
+
 export function MandateSetupCard({
   meta,
   hasOwner,
@@ -166,6 +200,13 @@ export function MandateSetupCard({
   const [includeLending, setIncludeLending] = useState(isLive);
   const [includeRefinancer, setIncludeRefinancer] = useState(isLive);
 
+  const [draftPrompt, setDraftPrompt] = useState("");
+  const [drafting, setDrafting] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [lastDraft, setLastDraft] = useState<DraftResponseView | null>(null);
+
+  const aiEnabled = Boolean(meta?.ai?.enabled);
+
   useEffect(() => {
     if (meta) {
       const live = meta.runMode === "live";
@@ -173,6 +214,45 @@ export function MandateSetupCard({
       setIncludeRefinancer(live);
     }
   }, [meta?.runMode]);
+
+  const handleDraft = async () => {
+    const trimmed = draftPrompt.trim();
+    if (!trimmed) {
+      setDraftError("Describe the Mandate limits you want to draft.");
+      return;
+    }
+    setDrafting(true);
+    setDraftError(null);
+    try {
+      const draft = await draftMandateApi(trimmed);
+      setStrategyKind(draft.strategyKind);
+      setValues({
+        depositUsdc: stroopsToInputString(draft.deposit),
+        maxOrderUsdc: stroopsToInputString(draft.limits.maxOrderNotional),
+        maxPositionUsdc: stroopsToInputString(draft.limits.maxPositionNotional),
+        maxLeverageX: String(Number((draft.limits.maxLeverageBps / 10_000).toFixed(2))),
+        expiryLedgers: String(draft.limits.expiresInLedgers),
+        heartbeatLedgers: String(draft.limits.heartbeatLedgers),
+        unwindBountyUsdc: stroopsToInputString(draft.limits.unwindBounty),
+        maxDailyLossUsdc: stroopsToInputString(draft.limits.maxDailyLoss),
+        maxDrawdownPct: String(Number((draft.limits.maxDrawdownBps / 100).toFixed(2))),
+      });
+      if (draft.limits.includeLending !== undefined) {
+        setIncludeLending(draft.limits.includeLending);
+      }
+      if (draft.limits.includeRefinancer !== undefined) {
+        setIncludeRefinancer(
+          (draft.limits.includeLending ?? includeLending) && draft.limits.includeRefinancer,
+        );
+      }
+      setErrors({});
+      setLastDraft(draft);
+    } catch (err) {
+      setDraftError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDrafting(false);
+    }
+  };
 
   const update = (key: keyof FormValues, value: string) => {
     setValues((prev) => ({ ...prev, [key]: value }));
@@ -206,7 +286,83 @@ export function MandateSetupCard({
           {meta ? shortAddress(meta.market) : "loading market"}).
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-col gap-6">
+        <FieldGroup>
+          <Field data-disabled={!aiEnabled || busy || drafting} data-invalid={Boolean(draftError)}>
+            <FieldLabel htmlFor="mandate-describe">Describe your Mandate</FieldLabel>
+            {aiEnabled ? (
+              <InputGroup>
+                <InputGroupTextarea
+                  id="mandate-describe"
+                  rows={2}
+                  maxLength={2000}
+                  aria-invalid={Boolean(draftError)}
+                  disabled={busy || drafting}
+                  placeholder="Example: Protect my XLM loan with 35 USDC deposit, 60 USDC max order, 3x leverage, and 10% max drawdown."
+                  value={draftPrompt}
+                  onChange={(e) => {
+                    setDraftPrompt(e.target.value);
+                    if (draftError) setDraftError(null);
+                  }}
+                />
+                <InputGroupAddon align="block-end" className="justify-between border-t border-border">
+                  <InputGroupText className="text-xs">
+                    {meta?.ai.provider} · {meta?.ai.model}
+                  </InputGroupText>
+                  <InputGroupButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy || drafting || draftPrompt.trim().length === 0}
+                    onClick={() => void handleDraft()}
+                  >
+                    {drafting ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <SparklesIcon data-icon="inline-start" />
+                    )}
+                    Draft
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
+            ) : (
+              <FieldDescription>
+                AI drafting is off. Set <code className="font-mono text-xs">REDLINE_AI_PROVIDER</code> to enable it.
+              </FieldDescription>
+            )}
+            {draftError && <FieldError>{draftError}</FieldError>}
+          </Field>
+
+          {lastDraft && (
+            <Alert>
+              <InfoIcon />
+              <AlertTitle>Draft Applied — Review Before Signing</AlertTitle>
+              <AlertDescription className="flex flex-col gap-1">
+                <span>
+                  From your request:{" "}
+                  {ALL_DRAFT_FIELDS.filter((f) => !lastDraft.defaulted.includes(f))
+                    .map((f) => FIELD_LABELS[f] ?? f)
+                    .join(", ") || "none"}
+                  .
+                </span>
+                {lastDraft.defaulted.length > 0 && (
+                  <span>
+                    Defaulted:{" "}
+                    {lastDraft.defaulted.map((f) => FIELD_LABELS[f] ?? f).join(", ")}.
+                  </span>
+                )}
+                {lastDraft.notes.length > 0 && (
+                  <span>Notes: {lastDraft.notes.join(" ")}</span>
+                )}
+                <span>
+                  Nothing has been deployed. Check every limit below before clicking Deploy and signing.
+                </span>
+              </AlertDescription>
+            </Alert>
+          )}
+        </FieldGroup>
+
+        <Separator />
+
         <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <Field className="col-span-full" data-disabled={busy}>
             <FieldLabel htmlFor="mandate-strategy">Strategy</FieldLabel>

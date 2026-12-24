@@ -113,6 +113,84 @@ export interface RefinancePlanView {
   readonly reason?: string;
 }
 
+export interface AdoptableLoanPlanView {
+  readonly kind: "adoptable";
+  readonly fromPool: ContractId;
+  readonly fromPoolName: string;
+  readonly toPool: ContractId;
+  readonly toPoolName: string;
+  readonly receiver: ContractId | null;
+  readonly collateralAsset: ContractId;
+  readonly collateralAmount: TokenAmount;
+  readonly debtAmount: TokenAmount;
+  readonly debtLimit: TokenAmount;
+  readonly destAvailableUsdc: TokenAmount;
+  readonly hasLiquidity: boolean;
+  readonly sourceBorrowAprPct: number;
+  readonly destBorrowAprPct: number;
+  readonly aprDeltaBps: number;
+  readonly destinationCostsMore: boolean;
+  readonly healthFeed: { readonly before: number; readonly after: number };
+  readonly healthBlend: { readonly before: number; readonly after: number };
+  readonly canExecute: boolean;
+  readonly reason?: string;
+}
+
+export interface UnsupportedWalletLoanView {
+  readonly kind: "unsupported";
+  readonly pool: ContractId;
+  readonly poolName: string;
+  readonly reason: string;
+}
+
+export type AdoptPlanEntryView = AdoptableLoanPlanView | UnsupportedWalletLoanView;
+
+export interface AdoptPlanResponseView {
+  readonly mandateId: ContractId;
+  readonly owner: AccountId;
+  readonly adopter: ContractId | null;
+  readonly loans: readonly AdoptPlanEntryView[];
+}
+
+export interface ConsoleAiMeta {
+  readonly enabled: boolean;
+  readonly provider?: string;
+  readonly model?: string;
+  readonly reason?: string;
+}
+
+export interface DraftResponseView {
+  readonly strategyKind: string;
+  readonly limits: {
+    readonly maxOrderNotional: TokenAmount;
+    readonly maxPositionNotional: TokenAmount;
+    readonly maxLeverageBps: number;
+    readonly expiresInLedgers: number;
+    readonly heartbeatLedgers: number;
+    readonly unwindBounty: TokenAmount;
+    readonly maxDailyLoss: TokenAmount;
+    readonly maxDrawdownBps: number;
+    readonly includeLending?: boolean;
+    readonly includeRefinancer?: boolean;
+  };
+  readonly deposit: TokenAmount;
+  readonly defaulted: readonly string[];
+  readonly notes: readonly string[];
+  readonly provider: string;
+  readonly model: string;
+}
+
+export interface ExplanationView {
+  readonly text: string;
+  readonly source: "template" | "ai";
+}
+
+export interface ExplanationEventView {
+  readonly mandateId: ContractId;
+  readonly decisionId: string;
+  readonly explanation: ExplanationView;
+}
+
 export interface StrategyRow {
   readonly strategyKind: string;
   readonly mandateId: ContractId;
@@ -169,7 +247,9 @@ export interface ConsoleMeta {
   readonly currentLedger: number;
   readonly lendingPools: readonly { readonly id: ContractId; readonly name: string }[];
   readonly refinancer: ContractId | null;
+  readonly adopter: ContractId | null;
   readonly collateralAsset: ContractId | null;
+  readonly ai: ConsoleAiMeta;
 }
 
 export interface DecisionView {
@@ -185,6 +265,7 @@ export interface DecisionView {
   readonly intentKind: string;
   readonly intentSummary: string;
   readonly rationale: string;
+  readonly explanation?: ExplanationView;
   readonly verdictKind: "allowed" | "blocked";
   readonly verdictDetail: string;
   readonly outcomeKind: string;
@@ -463,6 +544,100 @@ export function parseRefinancePlan(raw: unknown): RefinancePlanView {
   };
 }
 
+export function parseAdoptPlanResponse(raw: unknown): AdoptPlanResponseView {
+  const obj = asRecord(raw, "AdoptPlanResponseView");
+  const loans: AdoptPlanEntryView[] = Array.isArray(obj.loans)
+    ? obj.loans.map((item) => {
+        const rec = asRecord(item, "AdoptPlanEntryView");
+        if (rec.kind === "unsupported") {
+          return {
+            kind: "unsupported",
+            pool: parseContractId(rec.pool),
+            poolName: String(rec.poolName ?? ""),
+            reason: String(rec.reason ?? "Unsupported loan"),
+          };
+        }
+        const hf = asRecord(rec.healthFeed, "AdoptableLoanPlanView.healthFeed");
+        const hb = asRecord(rec.healthBlend, "AdoptableLoanPlanView.healthBlend");
+        return {
+          kind: "adoptable",
+          fromPool: parseContractId(rec.fromPool),
+          fromPoolName: String(rec.fromPoolName ?? ""),
+          toPool: parseContractId(rec.toPool),
+          toPoolName: String(rec.toPoolName ?? ""),
+          receiver: typeof rec.receiver === "string" ? parseContractId(rec.receiver) : null,
+          collateralAsset: parseContractId(rec.collateralAsset),
+          collateralAmount: parseTokenAmount(rec.collateralAmount),
+          debtAmount: parseTokenAmount(rec.debtAmount),
+          debtLimit: parseTokenAmount(rec.debtLimit),
+          destAvailableUsdc: parseTokenAmount(rec.destAvailableUsdc ?? "0"),
+          hasLiquidity: Boolean(rec.hasLiquidity),
+          sourceBorrowAprPct: Number(rec.sourceBorrowAprPct ?? 0),
+          destBorrowAprPct: Number(rec.destBorrowAprPct ?? 0),
+          aprDeltaBps: Number(rec.aprDeltaBps ?? 0),
+          destinationCostsMore: Boolean(rec.destinationCostsMore),
+          healthFeed: { before: Number(hf.before ?? 0), after: Number(hf.after ?? 0) },
+          healthBlend: { before: Number(hb.before ?? 0), after: Number(hb.after ?? 0) },
+          canExecute: Boolean(rec.canExecute),
+          ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
+        };
+      })
+    : [];
+
+  return {
+    mandateId: parseContractId(obj.mandateId),
+    owner: parseAccountId(obj.owner),
+    adopter: typeof obj.adopter === "string" ? parseContractId(obj.adopter) : null,
+    loans,
+  };
+}
+
+export function parseDraftResponse(raw: unknown): DraftResponseView {
+  const obj = asRecord(raw, "DraftResponseView");
+  const lim = asRecord(obj.limits, "DraftResponseView.limits");
+  return {
+    strategyKind: String(obj.strategyKind ?? "trend"),
+    limits: {
+      maxOrderNotional: parseTokenAmount(lim.maxOrderNotional),
+      maxPositionNotional: parseTokenAmount(lim.maxPositionNotional),
+      maxLeverageBps: Number(lim.maxLeverageBps ?? 50_000),
+      expiresInLedgers: Number(lim.expiresInLedgers ?? 17_280),
+      heartbeatLedgers: Number(lim.heartbeatLedgers ?? 12),
+      unwindBounty: parseTokenAmount(lim.unwindBounty ?? "0"),
+      maxDailyLoss: parseTokenAmount(lim.maxDailyLoss),
+      maxDrawdownBps: Number(lim.maxDrawdownBps ?? 250),
+      ...(typeof lim.includeLending === "boolean" ? { includeLending: lim.includeLending } : {}),
+      ...(typeof lim.includeRefinancer === "boolean"
+        ? { includeRefinancer: lim.includeRefinancer }
+        : {}),
+    },
+    deposit: parseTokenAmount(obj.deposit ?? "0"),
+    defaulted: Array.isArray(obj.defaulted) ? obj.defaulted.map(String) : [],
+    notes: Array.isArray(obj.notes) ? obj.notes.map(String) : [],
+    provider: String(obj.provider ?? ""),
+    model: String(obj.model ?? ""),
+  };
+}
+
+function parseExplanationView(raw: unknown): ExplanationView | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.text !== "string") return undefined;
+  const source = obj.source === "ai" ? "ai" : "template";
+  return { text: obj.text, source };
+}
+
+export function parseExplanationEvent(raw: unknown): ExplanationEventView {
+  const obj = asRecord(raw, "ExplanationEventView");
+  const exp = parseExplanationView(obj.explanation);
+  if (!exp) throw new TypeError("ExplanationEventView missing explanation");
+  return {
+    mandateId: parseContractId(obj.mandateId),
+    decisionId: String(obj.decisionId ?? ""),
+    explanation: exp,
+  };
+}
+
 function parseStrategyRow(raw: unknown): StrategyRow {
   const obj = asRecord(raw, "StrategyRow");
   const hb = asRecord(obj.heartbeat, "HeartbeatView");
@@ -539,8 +714,24 @@ export function parseConsoleMeta(raw: unknown): ConsoleMeta {
         })
       : [],
     refinancer: typeof obj.refinancer === "string" ? parseContractId(obj.refinancer) : null,
+    adopter: typeof obj.adopter === "string" ? parseContractId(obj.adopter) : null,
     collateralAsset:
       typeof obj.collateralAsset === "string" ? parseContractId(obj.collateralAsset) : null,
+    ai:
+      obj.ai && typeof obj.ai === "object"
+        ? {
+            enabled: Boolean((obj.ai as Record<string, unknown>).enabled),
+            ...(typeof (obj.ai as Record<string, unknown>).provider === "string"
+              ? { provider: String((obj.ai as Record<string, unknown>).provider) }
+              : {}),
+            ...(typeof (obj.ai as Record<string, unknown>).model === "string"
+              ? { model: String((obj.ai as Record<string, unknown>).model) }
+              : {}),
+            ...(typeof (obj.ai as Record<string, unknown>).reason === "string"
+              ? { reason: String((obj.ai as Record<string, unknown>).reason) }
+              : {}),
+          }
+        : { enabled: false },
   };
 }
 
@@ -602,6 +793,9 @@ export function parseDecisionView(raw: unknown): DecisionView {
     intentKind,
     intentSummary,
     rationale: String(obj.rationale ?? ""),
+    ...(parseExplanationView(obj.explanation)
+      ? { explanation: parseExplanationView(obj.explanation) }
+      : {}),
     verdictKind,
     verdictDetail,
     outcomeKind,

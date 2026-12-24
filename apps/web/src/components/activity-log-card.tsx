@@ -1,5 +1,6 @@
-import { ExternalLinkIcon, FileTextIcon, ListChecksIcon } from "lucide-react";
+import { ExternalLinkIcon, FileTextIcon, ListChecksIcon, SparklesIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -14,6 +15,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import {
   Table,
   TableBody,
@@ -26,6 +28,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   shortAddress,
   txExplorerUrl,
+  type ContractId,
   type DecisionView,
   type TxRecord,
 } from "@/lib/wire";
@@ -33,6 +36,9 @@ import {
 interface ActivityLogCardProps {
   readonly decisions: readonly DecisionView[];
   readonly txs: readonly TxRecord[];
+  readonly aiEnabled: boolean;
+  readonly explainingDecisionId: string | null;
+  readonly onExplainDecision: (mandateId: ContractId, decisionId: string) => Promise<void>;
 }
 
 function formatTime(unixSec: number): string {
@@ -43,7 +49,13 @@ function formatTime(unixSec: number): string {
   });
 }
 
-export function ActivityLogCard({ decisions, txs }: ActivityLogCardProps) {
+export function ActivityLogCard({
+  decisions,
+  txs,
+  aiEnabled,
+  explainingDecisionId,
+  onExplainDecision,
+}: ActivityLogCardProps) {
   return (
     <Card>
       <CardHeader>
@@ -82,69 +94,102 @@ export function ActivityLogCard({ decisions, txs }: ActivityLogCardProps) {
                   <TableRow>
                     <TableHead>Time</TableHead>
                     <TableHead>Intent</TableHead>
-                    <TableHead>Rationale</TableHead>
+                    <TableHead>Explanation &amp; Rationale</TableHead>
                     <TableHead>Verdict</TableHead>
                     <TableHead>Outcome</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {decisions.slice(0, 60).map((d) => (
-                    <TableRow key={d.id}>
-                      <TableCell className="font-mono text-xs text-muted-foreground">
-                        {formatTime(d.at)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-col gap-0.5">
-                          <span className="font-mono text-xs font-medium">{d.intentSummary}</span>
-                          {d.markProxy && <Badge variant="outline">Mark proxy · {d.markProxy}</Badge>}
-                          {d.scenario && (
-                            <Badge variant="outline">scenario:{d.scenario}</Badge>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="max-w-md whitespace-normal text-xs text-muted-foreground">
-                        {d.rationale}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={d.verdictKind === "allowed" ? "outline" : "destructive"}
-                        >
-                          {d.verdictKind}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-col gap-0.5 text-xs">
-                          <div className="flex items-center gap-1.5">
-                            <Badge
-                              variant={
-                                d.txStatus === "FAILED"
-                                  ? "destructive"
-                                  : d.txStatus === "SUCCESS" || d.outcomeKind === "simulated"
-                                    ? "default"
-                                    : "secondary"
-                              }
-                            >
-                              {d.txStatus ?? d.outcomeKind}
-                            </Badge>
-                            {d.txHash && (
-                              <a
-                                href={txExplorerUrl(d.txHash)}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 font-mono text-xs underline underline-offset-4"
-                              >
-                                {shortAddress(d.txHash)}
-                                <ExternalLinkIcon className="size-3" />
-                              </a>
+                  {decisions.slice(0, 60).map((d) => {
+                    const isExplaining = explainingDecisionId === d.id;
+                    return (
+                      <TableRow key={d.id}>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {formatTime(d.at)}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-mono text-xs font-medium">{d.intentSummary}</span>
+                            {d.markProxy && <Badge variant="outline">Mark proxy · {d.markProxy}</Badge>}
+                            {d.scenario && (
+                              <Badge variant="outline">scenario:{d.scenario}</Badge>
                             )}
                           </div>
-                          {d.outcomeError && (
-                            <span className="text-destructive">{d.outcomeError}</span>
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                        </TableCell>
+                        <TableCell className="max-w-lg whitespace-normal text-xs">
+                          <div className="flex flex-col gap-1">
+                            {d.explanation && (
+                              <div className="flex items-start gap-1.5">
+                                {d.explanation.source === "ai" && (
+                                  <Badge variant="secondary">AI</Badge>
+                                )}
+                                <span className="text-foreground">{d.explanation.text}</span>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-mono text-xs text-muted-foreground">
+                                {d.rationale}
+                              </span>
+                              {aiEnabled && d.mandate && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={explainingDecisionId !== null}
+                                  onClick={() => void onExplainDecision(d.mandate!, d.id)}
+                                >
+                                  {isExplaining ? (
+                                    <Spinner data-icon="inline-start" />
+                                  ) : (
+                                    <SparklesIcon data-icon="inline-start" />
+                                  )}
+                                  Explain
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={d.verdictKind === "allowed" ? "outline" : "destructive"}
+                          >
+                            {d.verdictKind}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col gap-0.5 text-xs">
+                            <div className="flex items-center gap-1.5">
+                              <Badge
+                                variant={
+                                  d.txStatus === "FAILED"
+                                    ? "destructive"
+                                    : d.txStatus === "SUCCESS" || d.outcomeKind === "simulated"
+                                      ? "default"
+                                      : "secondary"
+                                }
+                              >
+                                {d.txStatus ?? d.outcomeKind}
+                              </Badge>
+                              {d.txHash && (
+                                <a
+                                  href={txExplorerUrl(d.txHash)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 font-mono text-xs underline underline-offset-4"
+                                >
+                                  {shortAddress(d.txHash)}
+                                  <ExternalLinkIcon className="size-3" />
+                                </a>
+                              )}
+                            </div>
+                            {d.outcomeError && (
+                              <span className="text-destructive">{d.outcomeError}</span>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}

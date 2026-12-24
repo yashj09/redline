@@ -1,17 +1,23 @@
 import { signStellarXdr } from "./wallet";
 import {
+  parseAdoptPlanResponse,
   parseConsoleMeta,
   parseConsoleState,
   parseContractId,
   parseDecisionView,
+  parseDraftResponse,
+  parseExplanationEvent,
   parseRefinancePlan,
   parseTxRecord,
   parseStrategyOption,
   parseUnwindResult,
+  type AdoptPlanResponseView,
   type ConsoleMeta,
   type ConsoleState,
   type ContractId,
   type DecisionView,
+  type DraftResponseView,
+  type ExplanationEventView,
   type Mode,
   type RefinancePlanView,
   type TxRecord,
@@ -109,6 +115,13 @@ export type OwnerActionPayload =
       readonly mandateId: ContractId;
       readonly pool: ContractId;
       readonly amount: string | "all";
+    }
+  | {
+      readonly kind: "adopt-loan";
+      readonly mandateId: ContractId;
+      readonly fromPool: ContractId;
+      readonly toPool: ContractId;
+      readonly debtLimit: string;
     };
 
 interface RawOwnerActionResponse {
@@ -246,4 +259,29 @@ export async function executeRefinanceApi(
     tx: parseTxRecord(raw.tx),
     state: parseConsoleState(raw.state),
   };
+}
+
+export async function fetchAdoptPlan(mandateId: ContractId): Promise<AdoptPlanResponseView> {
+  const params = new URLSearchParams({ mandate: mandateId });
+  const raw = await requestJson<unknown>(`/api/lending/adopt-plan?${params.toString()}`);
+  return parseAdoptPlanResponse(raw);
+}
+
+export async function draftMandateApi(prompt: string): Promise<DraftResponseView> {
+  const raw = await requestJson<unknown>("/api/ai/draft", {
+    method: "POST",
+    body: JSON.stringify({ prompt }),
+  });
+  return parseDraftResponse(raw);
+}
+
+export async function explainDecisionApi(
+  mandateId: ContractId,
+  decisionId: string,
+): Promise<ExplanationEventView> {
+  const raw = await requestJson<unknown>("/api/decisions/explain", {
+    method: "POST",
+    body: JSON.stringify({ mandateId, decisionId }),
+  });
+  return parseExplanationEvent(raw);
 }
