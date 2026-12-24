@@ -131,6 +131,7 @@ import {
   saveKeypairFile,
   saveMandateConfig,
 } from "./store.js";
+import { createFreshReader } from "./refresh.js";
 import type {
   AdoptPlanEntryView,
   AdoptPlanResponseView,
@@ -307,7 +308,7 @@ export class AgentEngine {
   private feedUnsub: (() => void) | null = null;
   private stateTimer: ReturnType<typeof setInterval> | null = null;
   private simLedgerTimer: ReturnType<typeof setInterval> | null = null;
-  private refreshing = false;
+  private readonly liveState = createFreshReader(() => this.readLiveState());
 
   constructor(options: AgentEngineOptions) {
     this.repoRoot = options.repoRoot;
@@ -417,7 +418,7 @@ export class AgentEngine {
     if (this.runMode === "live") {
       await this.refreshLiveState();
       this.stateTimer = setInterval(() => {
-        void this.refreshLiveState();
+        if (!this.liveState.busy) void this.refreshLiveState();
       }, this.pollStateMs);
     } else {
       this.simLedgerTimer = setInterval(() => {
@@ -588,8 +589,12 @@ export class AgentEngine {
   }
 
   async refreshLiveState(): Promise<void> {
-    if (this.runMode !== "live" || !this.stellar || this.refreshing) return;
-    this.refreshing = true;
+    if (this.runMode !== "live") return;
+    await this.liveState.refresh();
+  }
+
+  private async readLiveState(): Promise<void> {
+    if (!this.stellar) return;
     try {
       const stellar = this.stellar;
       const tokenId = parseContractId(this.deployment.token);
@@ -648,8 +653,6 @@ export class AgentEngine {
       this.emitState();
     } catch (err) {
       console.error(`[agent] refresh state error: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      this.refreshing = false;
     }
   }
 
@@ -895,9 +898,6 @@ export class AgentEngine {
       if (existing) {
         return { ...decision, explanation: existing };
       }
-      const template: Explanation = { text: explainDecision(decision), source: "template" };
-      map.set(decision.id, template);
-      return { ...decision, explanation: template };
     }
     return { ...decision, explanation: { text: explainDecision(decision), source: "template" } };
   }
@@ -1287,14 +1287,28 @@ export class AgentEngine {
           },
         };
       },
-      "adopt-loan": (a) => {
+      "adopt-loan": async (a, ctx) => {
         const entry = this.requireMandate(a.mandateId);
         const adopterRaw = this.deployment.contracts.adopter;
         if (!adopterRaw) {
           throw new Error("deployments/testnet.json is missing contracts.adopter");
         }
         const adopter = parseContractId(adopterRaw);
-        const priorIdle = entry.idleBalance;
+        const walletLoans = await readWalletLoans(
+          stellar,
+          ctx.ownerAddress,
+          parseContractId(this.deployment.token),
+        );
+        const walletLoan = walletLoans.find(
+          (l) => l.kind === "adoptable" && l.loan.pool === a.fromPool,
+        );
+        if (walletLoan?.kind !== "adoptable") {
+          throw new StrategyConflict(`The Owner wallet has no loan to adopt on ${blendPoolName(a.fromPool)}`);
+        }
+        if (a.debtLimit < walletLoan.loan.debt) {
+          throw new StrategyConflict("The loan's debt has grown past the reviewed repay limit. Refresh the plan.");
+        }
+        const surplus = parseTokenAmount(a.debtLimit - walletLoan.loan.debt);
         return {
           op: entry.client!.buildAdoptLoanOp(a.fromPool, a.toPool, adopter, a.debtLimit),
           label: `adopt_loan ${blendPoolName(a.fromPool)} -> ${blendPoolName(a.toPool)}`,
@@ -1302,10 +1316,6 @@ export class AgentEngine {
           onConfirmed: async () => {
             await this.refreshLiveState();
             if (entry.loan && this.latestTick) {
-              const surplus =
-                entry.idleBalance > priorIdle
-                  ? parseTokenAmount(entry.idleBalance - priorIdle)
-                  : parseTokenAmount(0n);
               const cashFlow = computeAdoptCashFlow(entry.loan, surplus, this.latestTick.price);
               await this.onDepositConfirmed(a.mandateId, cashFlow);
             }
