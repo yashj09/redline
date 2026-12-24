@@ -18,6 +18,7 @@ import {
 import {
   AgentEngine,
   AiDisabledError,
+  DecisionNotFoundError,
   LimitsValidationError,
   defaultLimitsForm,
   StrategyConflict,
@@ -452,6 +453,19 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
         return;
       }
 
+      if (method === "POST" && path === "/api/decisions/explain") {
+        const body = await readJsonBody(req);
+        if (typeof body.mandateId !== "string" || typeof body.decisionId !== "string") {
+          throw new HttpError(400, "mandateId and decisionId are required");
+        }
+        const result = await engine.explainDecisionNow(
+          parseContractId(body.mandateId),
+          body.decisionId,
+        );
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === "POST" && path === "/api/unwind/stranger") {
         const body = await readJsonBody(req);
         if (typeof body.mandateId !== "string") {
@@ -471,17 +485,19 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
       const status =
         err instanceof AiDisabledError
           ? 503
-          : err instanceof AiProviderError
-            ? (err.status ?? 502)
-            : err instanceof LimitsValidationError
-              ? 400
-              : err instanceof StrategyConflict
-                ? 409
-                : err instanceof HttpError
-                  ? err.status
-                  : err instanceof TypeError || err instanceof RangeError
-                    ? 400
-                    : 500;
+          : err instanceof DecisionNotFoundError
+            ? 404
+            : err instanceof AiProviderError
+              ? (err.status ?? 502)
+              : err instanceof LimitsValidationError
+                ? 400
+                : err instanceof StrategyConflict
+                  ? 409
+                  : err instanceof HttpError
+                    ? err.status
+                    : err instanceof TypeError || err instanceof RangeError
+                      ? 400
+                      : 500;
       const message = err instanceof Error ? err.message : String(err);
       if (status >= 500 && !(err instanceof AiDisabledError)) {
         console.error(`[agent] ${method} ${path} failed:`, err);

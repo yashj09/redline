@@ -72,6 +72,8 @@ export class JsonlDecisionSink implements DecisionSink {
 export interface SerializedDecisionSummary {
   readonly id: string;
   readonly at: number;
+  readonly mandate?: string;
+  readonly strategy?: string;
   readonly runMode: string;
   readonly intent: Record<string, unknown>;
   readonly rationale: string;

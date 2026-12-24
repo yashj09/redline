@@ -1,4 +1,13 @@
 import type { ConsoleAiMeta } from "./ai/types.js";
+import type { Explanation } from "./ai/explanations.js";
+
+export type DecisionExplanation = Explanation;
+
+export interface ExplanationEventData {
+  readonly mandateId: ContractId;
+  readonly decisionId: string;
+  readonly explanation: DecisionExplanation;
+}
 import type {
   AccountId,
   Bps,

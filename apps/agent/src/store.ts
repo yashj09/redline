@@ -21,6 +21,7 @@ import {
   type RunMode,
 } from "@redline/core";
 import { Keypair } from "@stellar/stellar-sdk";
+import type { Explanation } from "./ai/explanations.js";
 import type { MandateConfigRecord, TxRecord } from "./types.js";
 
 export interface StoredKeypairFile {
@@ -55,6 +56,57 @@ export function mandateConfigPath(repoRoot: string, mandateId: ContractId): stri
 
 export function mandateTxsPath(repoRoot: string, mandateId: ContractId): string {
   return resolve(defaultAgentDir(repoRoot, mandateId), "txs.jsonl");
+}
+
+export function mandateExplanationsPath(repoRoot: string, mandateId: ContractId): string {
+  return resolve(defaultAgentDir(repoRoot, mandateId), "explanations.jsonl");
+}
+
+export function appendMandateExplanation(
+  repoRoot: string,
+  mandateId: ContractId,
+  decisionId: string,
+  explanation: Explanation,
+): void {
+  const path = mandateExplanationsPath(repoRoot, mandateId);
+  mkdirSync(dirname(path), { recursive: true });
+  const record = {
+    decisionId,
+    text: explanation.text,
+    source: explanation.source,
+    at: Math.floor(Date.now() / 1000),
+  };
+  appendFileSync(path, `${JSON.stringify(record)}\n`, "utf8");
+}
+
+export function readMandateExplanations(
+  repoRoot: string,
+  mandateId: ContractId,
+): Map<string, Explanation> {
+  const out = new Map<string, Explanation>();
+  const path = mandateExplanationsPath(repoRoot, mandateId);
+  if (!existsSync(path)) return out;
+  const raw = readFileSync(path, "utf8").trim();
+  if (!raw) return out;
+  for (const line of raw.split(/\r?\n/)) {
+    try {
+      const parsed = JSON.parse(line) as {
+        decisionId?: string;
+        text?: string;
+        source?: string;
+      };
+      if (
+        typeof parsed.decisionId === "string" &&
+        typeof parsed.text === "string" &&
+        (parsed.source === "template" || parsed.source === "ai")
+      ) {
+        out.set(parsed.decisionId, { text: parsed.text, source: parsed.source });
+      }
+    } catch {
+      // Ignore corrupt line
+    }
+  }
+  return out;
 }
 
 export function saveMandateConfig(repoRoot: string, record: MandateConfigRecord): void {

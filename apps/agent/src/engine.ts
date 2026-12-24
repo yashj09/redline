@@ -42,6 +42,7 @@ import {
   defaultPerpVenueFromDeployment,
   defaultRiskStatePath,
   deriveContractId,
+  explainDecision,
   fetchLiveXlmPrice,
   fundDemoAccountWithBlend,
   fundFriendbot,
@@ -79,6 +80,7 @@ import {
   type ContractId,
   type Decision,
   type DeploymentRecord,
+  type ExplainableDecision,
   type HeartbeatController,
   type HeartbeatRecord,
   type IdleSupply,
@@ -104,11 +106,14 @@ import {
 } from "@redline/core";
 import { Keypair, Networks, type xdr } from "@stellar/stellar-sdk";
 import {
+  ExplanationQueue,
   aiMetaFromResolution,
   draftMandate,
   resolveAi,
+  rewriteDecisionExplanation,
   validateLimitsForm,
   type AiResolution,
+  type Explanation,
   type MandateDraftResult,
 } from "./ai/index.js";
 import {
@@ -117,9 +122,11 @@ import {
   type PendingOwnerSubmission,
 } from "./owner-signer.js";
 import {
+  appendMandateExplanation,
   appendMandateTx,
   listStoredMandateConfigs,
   loadKeypairFile,
+  readMandateExplanations,
   readMandateTxs,
   saveKeypairFile,
   saveMandateConfig,
@@ -129,6 +136,8 @@ import type {
   AdoptPlanResponseView,
   ConsoleMeta,
   ConsoleState,
+  DecisionExplanation,
+  ExplanationEventData,
   FeedView,
   IdleSupplyRow,
   LendingView,
@@ -148,12 +157,14 @@ import type {
 export type AgentEvent =
   | { readonly event: "state"; readonly data: ConsoleState }
   | { readonly event: "tick"; readonly data: FeedView }
-  | { readonly event: "decision"; readonly data: Decision }
+  | { readonly event: "decision"; readonly data: Decision & { readonly explanation: DecisionExplanation } }
+  | { readonly event: "explanation"; readonly data: ExplanationEventData }
   | { readonly event: "tx"; readonly data: TxRecord };
 
 export class StrategyConflict extends Error {}
 export class AiDisabledError extends Error {}
 export class LimitsValidationError extends Error {}
+export class DecisionNotFoundError extends Error {}
 
 export interface AgentEngineOptions {
   readonly repoRoot: string;
@@ -161,6 +172,7 @@ export interface AgentEngineOptions {
   readonly tickIntervalMs?: number;
   readonly pollStateMs?: number;
   readonly aiEnv?: NodeJS.ProcessEnv;
+  readonly explanationTimeoutMs?: number;
 }
 
 interface ManagedMandate {
@@ -271,6 +283,9 @@ export class AgentEngine {
   private readonly stellar: StellarClient | null;
   private readonly reportSignerSeed: Uint8Array | null;
   private readonly ai: AiResolution;
+  private readonly explanationTimeoutMs: number;
+  private readonly explanationQueue: ExplanationQueue | null;
+  private readonly explanations = new Map<ContractId, Map<string, Explanation>>();
   private readonly listeners = new Set<(ev: AgentEvent) => void>();
 
   private agentSigner: Signer | null = null;
@@ -300,6 +315,26 @@ export class AgentEngine {
     this.tickIntervalMs = options.tickIntervalMs ?? 5_000;
     this.pollStateMs = options.pollStateMs ?? 4_000;
     this.ai = resolveAi(options.aiEnv ?? process.env);
+    this.explanationTimeoutMs = options.explanationTimeoutMs ?? 20_000;
+    this.explanationQueue =
+      this.ai.kind === "on"
+        ? new ExplanationQueue({
+            model: this.ai.model,
+            timeoutMs: this.explanationTimeoutMs,
+            onReady: (mandateId, decisionId, explanation) => {
+              this.saveExplanation(mandateId, decisionId, explanation);
+              this.emit({
+                event: "explanation",
+                data: { mandateId, decisionId, explanation },
+              });
+            },
+            onError: (err, decisionId) => {
+              console.error(
+                `[agent] AI explanation skipped for ${decisionId}: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            },
+          })
+        : null;
 
     const deployPath = resolve(this.repoRoot, "deployments/testnet.json");
     if (!existsSync(deployPath)) {
@@ -402,6 +437,7 @@ export class AgentEngine {
     }
     this.feedUnsub?.();
     this.feedUnsub = null;
+    this.explanationQueue?.stop();
 
     const stops: Promise<void>[] = [];
     for (const id of this.mandates.keys()) {
@@ -827,19 +863,79 @@ export class AgentEngine {
     };
   }
 
+  private loadExplanationsMap(mandateId: ContractId): Map<string, Explanation> {
+    let map = this.explanations.get(mandateId);
+    if (!map) {
+      map = readMandateExplanations(this.repoRoot, mandateId);
+      this.explanations.set(mandateId, map);
+    }
+    return map;
+  }
+
+  private saveExplanation(
+    mandateId: ContractId,
+    decisionId: string,
+    explanation: Explanation,
+  ): void {
+    const map = this.loadExplanationsMap(mandateId);
+    map.set(decisionId, explanation);
+    appendMandateExplanation(this.repoRoot, mandateId, decisionId, explanation);
+  }
+
+  private attachExplanation<T extends ExplainableDecision>(
+    decision: T,
+    fallbackMandateId?: ContractId,
+  ): T & { readonly explanation: Explanation } {
+    const mandateId = decision.mandate
+      ? parseContractId(decision.mandate)
+      : fallbackMandateId;
+    if (mandateId) {
+      const map = this.loadExplanationsMap(mandateId);
+      const existing = map.get(decision.id);
+      if (existing) {
+        return { ...decision, explanation: existing };
+      }
+      const template: Explanation = { text: explainDecision(decision), source: "template" };
+      map.set(decision.id, template);
+      return { ...decision, explanation: template };
+    }
+    return { ...decision, explanation: { text: explainDecision(decision), source: "template" } };
+  }
+
+  async explainDecisionNow(
+    mandateId: ContractId,
+    decisionId: string,
+  ): Promise<ExplanationEventData> {
+    if (this.ai.kind === "off") {
+      throw new AiDisabledError(this.ai.reason);
+    }
+    const path = defaultDecisionsPath(this.repoRoot, mandateId);
+    const decisions = readRecentDecisions(path, 500);
+    const target = decisions.find((d) => d.id === decisionId);
+    if (!target) {
+      throw new DecisionNotFoundError(`Decision ${decisionId} not found for Mandate ${mandateId}`);
+    }
+    const explanation = await rewriteDecisionExplanation(this.ai.model, target, {
+      timeoutMs: this.explanationTimeoutMs,
+    });
+    this.saveExplanation(mandateId, decisionId, explanation);
+    const eventData: ExplanationEventData = { mandateId, decisionId, explanation };
+    this.emit({ event: "explanation", data: eventData });
+    return eventData;
+  }
+
   getDecisions(mandateId?: ContractId, limit = 100): unknown[] {
     const capped = Math.max(1, Math.min(500, limit));
     if (mandateId) {
       const path = defaultDecisionsPath(this.repoRoot, mandateId);
-      return readRecentDecisions(path, capped).reverse();
+      return readRecentDecisions(path, capped)
+        .reverse()
+        .map((d) => this.attachExplanation(d, mandateId));
     }
-    const all: Array<{ at: number; [k: string]: unknown }> = [];
+    const all: Array<ExplainableDecision & { readonly explanation: Explanation }> = [];
     for (const id of this.mandates.keys()) {
       const path = defaultDecisionsPath(this.repoRoot, id);
-      const rows = readRecentDecisions(path, capped) as unknown as Array<{
-        at: number;
-        [k: string]: unknown;
-      }>;
+      const rows = readRecentDecisions(path, capped).map((d) => this.attachExplanation(d, id));
       all.push(...rows);
     }
     all.sort((a, b) => b.at - a.at);
@@ -1819,8 +1915,13 @@ export class AgentEngine {
       });
       void this.refreshLiveState();
     }
-    this.emit({ event: "decision", data: decision });
+    const withExplanation = this.attachExplanation(decision);
+    this.emit({ event: "decision", data: withExplanation });
     this.emitState();
+    // Never await AI in the runner path; enqueue non-hold decisions in the background.
+    if (this.explanationQueue && decision.intent.kind !== "hold") {
+      this.explanationQueue.enqueue(decision);
+    }
   }
 
   private handleHeartbeatRecord(hb: HeartbeatRecord): void {
@@ -1960,7 +2061,11 @@ export class AgentEngine {
       },
     };
     sink.append(decision);
-    this.emit({ event: "decision", data: decision });
+    const withExplanation = this.attachExplanation(decision);
+    this.emit({ event: "decision", data: withExplanation });
+    if (this.explanationQueue) {
+      this.explanationQueue.enqueue(decision);
+    }
 
     await this.refreshLiveState();
     return { tx, contractErrorCode: res.contractErrorCode ?? null };
