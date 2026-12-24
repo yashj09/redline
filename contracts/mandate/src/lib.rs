@@ -1,6 +1,6 @@
 #![no_std]
 
-mod blend;
+use redline_blend as blend;
 
 use soroban_sdk::{
     auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},

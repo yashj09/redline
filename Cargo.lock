@@ -1395,9 +1395,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "redline-blend"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
 name = "redline-mandate"
 version = "0.1.0"
 dependencies = [
+ "redline-blend",
  "soroban-sdk",
 ]
 

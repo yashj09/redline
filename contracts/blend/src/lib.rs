@@ -1,3 +1,5 @@
+#![no_std]
+
 use soroban_sdk::{contractclient, contracttype, Address, Env, Map, Symbol, TryFromVal, Val, Vec};
 
 pub const SUPPLY: u32 = 0;
