@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AiProviderError, type GenerateObjectRequest, type ObjectModel } from "./types.js";
 
-const DEFAULT_TIMEOUT_MS = 20_000;
+const DEFAULT_TIMEOUT_MS = 60_000;
 
 export interface OpenAiCompatibleOptions {
   readonly provider: "openai-compatible" | "local";

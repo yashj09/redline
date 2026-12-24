@@ -11,7 +11,7 @@ import { AiProviderError, type GenerateObjectRequest, type ObjectModel } from ".
 export const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6";
 const SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 const ANTHROPIC_MAX_TOKENS = 16_000;
-const DEFAULT_TIMEOUT_MS = 20_000;
+const DEFAULT_TIMEOUT_MS = 60_000;
 
 export interface AnthropicAdapterOptions {
   readonly model?: string;

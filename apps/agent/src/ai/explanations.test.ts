@@ -113,6 +113,11 @@ describe("Decision explanation queue, persistence, and non-blocking runner guara
     expect(prompt).not.toMatch(HEX_64_RE);
     expect(prompt).toContain("$0.1234");
     expect(prompt).toContain("20.00 USDC");
+    const truncated = buildExplanationFactsPrompt(
+      { ...d, rationale: "supply 24.05 USDC to CCEBVD… or GC7LYZ...34D46D" },
+      explainDecision(d),
+    );
+    expect(truncated).toContain("supply 24.05 USDC to [venue] or [venue]");
   });
 
   it("enforces concurrency 1 and drops oldest waiting items past 20", async () => {

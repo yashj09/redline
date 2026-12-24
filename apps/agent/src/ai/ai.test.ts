@@ -507,6 +507,34 @@ describe("POST /api/ai/draft and deploy integration", () => {
     }
   });
 
+  it("scrubs keys and addresses the Owner pastes, and reports any provider failure as 502", async () => {
+    const mock = await startMockProviderServer((_req, res) => {
+      res.writeHead(422, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "upstream says no" } }));
+    });
+    const app = await createPaperTestApp({
+      REDLINE_AI_PROVIDER: "openai-compatible",
+      REDLINE_AI_MODEL: "mock-oai",
+      REDLINE_AI_BASE_URL: `${mock.url}/v1`,
+      REDLINE_AI_API_KEY: "test-key",
+    });
+    try {
+      const pasted = `S${"A".repeat(55)} and G${"B".repeat(55)}`;
+      const res = await fetch(`${app.baseUrl}/api/ai/draft`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt: `Max order 25 USDC for ${pasted}` }),
+      });
+      expect(res.status).toBe(502);
+      expect(mock.requests).toHaveLength(1);
+      expect(JSON.stringify(mock.requests[0]!.body)).toContain("Max order 25 USDC");
+      assertNoSensitiveMaterial(JSON.stringify(mock.requests[0]!.body));
+    } finally {
+      await app.cleanup();
+      await mock.close();
+    }
+  });
+
   it("returns 503 when AI is off while form deploy continues to work and validates limits", async () => {
     const app = await createPaperTestApp({
       ANTHROPIC_API_KEY: "sk-ant-ambient-must-not-enable",

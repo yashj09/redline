@@ -7,6 +7,7 @@ import {
   type ExplainableDecision,
 } from "@redline/core";
 import { z } from "zod";
+import { sanitizeForModel } from "./sanitize.js";
 import type { ObjectModel } from "./types.js";
 
 export interface Explanation {
@@ -17,17 +18,6 @@ export interface Explanation {
 const ExplanationOutputSchema = z.object({
   explanation: z.string().min(1),
 });
-
-const STELLAR_KEY_OR_ADDR_RE = /\b[GCS][A-Z2-7]{55}\b/g;
-const HEX_64_RE = /\b[0-9a-f]{64}\b/gi;
-const SHORT_ADDR_RE = /\b[GCS][A-Z2-7]{3,}[.…]{1,3}[A-Z2-7]{3,}\b/g;
-
-export function sanitizeForModel(text: string): string {
-  return text
-    .replace(STELLAR_KEY_OR_ADDR_RE, "[venue]")
-    .replace(SHORT_ADDR_RE, "[venue]")
-    .replace(HEX_64_RE, "[tx]");
-}
 
 function toBigInt(value: unknown): bigint {
   if (typeof value === "bigint") return value;

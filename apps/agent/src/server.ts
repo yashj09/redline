@@ -488,7 +488,7 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
           : err instanceof DecisionNotFoundError
             ? 404
             : err instanceof AiProviderError
-              ? (err.status ?? 502)
+              ? (err.status === 504 ? 504 : 502)
               : err instanceof LimitsValidationError
                 ? 400
                 : err instanceof StrategyConflict

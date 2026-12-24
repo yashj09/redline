@@ -230,7 +230,7 @@ export function MandateSetupCard({
         depositUsdc: stroopsToInputString(draft.deposit),
         maxOrderUsdc: stroopsToInputString(draft.limits.maxOrderNotional),
         maxPositionUsdc: stroopsToInputString(draft.limits.maxPositionNotional),
-        maxLeverageX: String(Number((draft.limits.maxLeverageBps / 10_000).toFixed(2))),
+        maxLeverageX: String(Number((draft.limits.maxLeverageBps / 10_000).toFixed(4))),
         expiryLedgers: String(draft.limits.expiresInLedgers),
         heartbeatLedgers: String(draft.limits.heartbeatLedgers),
         unwindBountyUsdc: stroopsToInputString(draft.limits.unwindBounty),

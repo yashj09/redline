@@ -7,6 +7,7 @@ import {
 } from "@redline/core";
 import { z } from "zod";
 import type { LimitsForm } from "../types.js";
+import { sanitizeForModel } from "./sanitize.js";
 import {
   DraftValidationError,
   type MandateDraftResult,
@@ -15,6 +16,7 @@ import {
 import { validateLimitsForm } from "./validate-limits.js";
 
 export const MAX_DRAFT_PROMPT_CHARS = 2_000;
+const DRAFT_TIMEOUT_MS = 90_000;
 
 const DraftOutputSchema = z.object({
   strategyKind: z.enum(["trend", "breakout", "carry", "basis", "hedge"]).nullable(),
@@ -148,7 +150,7 @@ function materializeDraft(
 
   let includeLending: boolean;
   if (raw.includeLending === null) {
-    includeLending = strategyKind === "hedge" ? true : isLiveMode;
+    includeLending = isLiveMode;
     defaulted.push("includeLending");
   } else {
     includeLending = raw.includeLending;
@@ -226,10 +228,12 @@ export async function draftMandate(
     );
   }
 
-  const signal = opts.signal ?? AbortSignal.timeout(20_000);
+  // Two model calls at most: the draft and one repair.
+  const signal = opts.signal ?? AbortSignal.timeout(DRAFT_TIMEOUT_MS);
+  const request = sanitizeForModel(trimmed);
   const firstRaw = await model.generate({
     system: DRAFT_SYSTEM_PROMPT,
-    prompt: trimmed,
+    prompt: request,
     schema: DraftOutputSchema,
     schemaName: "mandate_draft",
     effort: "medium",
@@ -251,7 +255,7 @@ export async function draftMandate(
 
   // One repair attempt with the validation errors before failing with 422.
   const repairPrompt = [
-    `Original Owner request:\n${trimmed}`,
+    `Original Owner request:\n${request}`,
     `Previous draft JSON:\n${JSON.stringify(firstRaw)}`,
     `Validation errors to fix:\n${first.errors.map((e) => `- ${e}`).join("\n")}`,
     "Return a corrected draft that fixes every error while keeping unspecified fields null.",
