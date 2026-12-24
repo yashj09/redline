@@ -1,3 +1,4 @@
+import type { ConsoleAiMeta } from "./ai/types.js";
 import type {
   AccountId,
   Bps,
@@ -255,4 +256,5 @@ export interface ConsoleMeta {
   readonly refinancer: ContractId;
   readonly adopter: ContractId | null;
   readonly collateralAsset: ContractId;
+  readonly ai: ConsoleAiMeta;
 }

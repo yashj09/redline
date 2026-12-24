@@ -104,6 +104,14 @@ import {
 } from "@redline/core";
 import { Keypair, Networks, type xdr } from "@stellar/stellar-sdk";
 import {
+  aiMetaFromResolution,
+  draftMandate,
+  resolveAi,
+  validateLimitsForm,
+  type AiResolution,
+  type MandateDraftResult,
+} from "./ai/index.js";
+import {
   dispatchOwnerAction,
   type OwnerActionBuilderMap,
   type PendingOwnerSubmission,
@@ -144,12 +152,15 @@ export type AgentEvent =
   | { readonly event: "tx"; readonly data: TxRecord };
 
 export class StrategyConflict extends Error {}
+export class AiDisabledError extends Error {}
+export class LimitsValidationError extends Error {}
 
 export interface AgentEngineOptions {
   readonly repoRoot: string;
   readonly runMode: "paper" | "live";
   readonly tickIntervalMs?: number;
   readonly pollStateMs?: number;
+  readonly aiEnv?: NodeJS.ProcessEnv;
 }
 
 interface ManagedMandate {
@@ -259,6 +270,7 @@ export class AgentEngine {
   private readonly pollStateMs: number;
   private readonly stellar: StellarClient | null;
   private readonly reportSignerSeed: Uint8Array | null;
+  private readonly ai: AiResolution;
   private readonly listeners = new Set<(ev: AgentEvent) => void>();
 
   private agentSigner: Signer | null = null;
@@ -287,6 +299,7 @@ export class AgentEngine {
     this.runMode = options.runMode;
     this.tickIntervalMs = options.tickIntervalMs ?? 5_000;
     this.pollStateMs = options.pollStateMs ?? 4_000;
+    this.ai = resolveAi(options.aiEnv ?? process.env);
 
     const deployPath = resolve(this.repoRoot, "deployments/testnet.json");
     if (!existsSync(deployPath)) {
@@ -652,7 +665,22 @@ export class AgentEngine {
         ? parseContractId(this.deployment.contracts.adopter)
         : null,
       collateralAsset: TESTNET_XLM_SAC,
+      ai: aiMetaFromResolution(this.ai),
     };
+  }
+
+  getMandate(mandateId: ContractId): Mandate | undefined {
+    return this.mandates.get(mandateId)?.mandate;
+  }
+
+  async draftLimits(prompt: string, signal?: AbortSignal): Promise<MandateDraftResult> {
+    if (this.ai.kind === "off") {
+      throw new AiDisabledError(this.ai.reason);
+    }
+    return draftMandate(this.ai.model, prompt, {
+      isLiveMode: this.runMode === "live",
+      signal,
+    });
   }
 
   private buildLendingView(entry: ManagedMandate, idle: TokenAmount): LendingView {
@@ -1038,6 +1066,13 @@ export class AgentEngine {
   async executeOwnerAction(action: OwnerAction): Promise<OwnerActionResult> {
     if (!this.owner) {
       throw new Error("No owner connected. Click 'Use demo owner' or connect a Stellar wallet first.");
+    }
+
+    if (action.kind === "deploy") {
+      const check = validateLimitsForm(action.limits);
+      if (!check.valid) {
+        throw new LimitsValidationError(`Invalid limits: ${check.errors.join("; ")}`);
+      }
     }
 
     if (this.runMode === "paper") {

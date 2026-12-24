@@ -10,7 +10,18 @@ import {
   stringifyWithBigInt,
   type Mode,
 } from "@redline/core";
-import { AgentEngine, defaultLimitsForm, StrategyConflict } from "./engine.js";
+import {
+  AiProviderError,
+  DraftValidationError,
+  MAX_DRAFT_PROMPT_CHARS,
+} from "./ai/index.js";
+import {
+  AgentEngine,
+  AiDisabledError,
+  LimitsValidationError,
+  defaultLimitsForm,
+  StrategyConflict,
+} from "./engine.js";
 import type { LimitsForm, OwnerAction } from "./types.js";
 
 class HttpError extends Error {
@@ -424,6 +435,23 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
         return;
       }
 
+      if (method === "POST" && path === "/api/ai/draft") {
+        const body = await readJsonBody(req);
+        if (typeof body.prompt !== "string") {
+          throw new HttpError(400, "prompt (string) is required");
+        }
+        const trimmed = body.prompt.trim();
+        if (trimmed.length === 0) {
+          throw new HttpError(400, "prompt cannot be empty");
+        }
+        if (trimmed.length > MAX_DRAFT_PROMPT_CHARS) {
+          throw new HttpError(400, `prompt exceeds ${MAX_DRAFT_PROMPT_CHARS} characters`);
+        }
+        const draft = await engine.draftLimits(trimmed);
+        sendJson(res, 200, draft);
+        return;
+      }
+
       if (method === "POST" && path === "/api/unwind/stranger") {
         const body = await readJsonBody(req);
         if (typeof body.mandateId !== "string") {
@@ -436,14 +464,26 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
 
       sendJson(res, 404, { error: `Not found: ${method} ${path}` });
     } catch (err) {
+      if (err instanceof DraftValidationError) {
+        sendJson(res, 422, { error: err.message, errors: err.errors });
+        return;
+      }
       const status =
-        err instanceof StrategyConflict ? 409 : err instanceof HttpError
-          ? err.status
-          : err instanceof TypeError || err instanceof RangeError
-            ? 400
-            : 500;
+        err instanceof AiDisabledError
+          ? 503
+          : err instanceof AiProviderError
+            ? (err.status ?? 502)
+            : err instanceof LimitsValidationError
+              ? 400
+              : err instanceof StrategyConflict
+                ? 409
+                : err instanceof HttpError
+                  ? err.status
+                  : err instanceof TypeError || err instanceof RangeError
+                    ? 400
+                    : 500;
       const message = err instanceof Error ? err.message : String(err);
-      if (status >= 500) {
+      if (status >= 500 && !(err instanceof AiDisabledError)) {
         console.error(`[agent] ${method} ${path} failed:`, err);
       }
       sendJson(res, status, { error: message });
