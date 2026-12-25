@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
 import {
   parseRate18, parseTokenAmount, parseUnixSeconds,
-  type ContractId, type MarketContextSource, type PerpMarketSnapshot, type RunMode,
-  type SidePair, type SpotQuote, type UnixSeconds,
+  type ContractId, type MarketContextNeeds, type MarketContextSource, type PerpMarketSnapshot,
+  type RunMode, type SidePair, type SpotQuote, type UnixSeconds,
 } from "./domain.js";
 import { MAINNET_MARKET, ReadOnlyRpc } from "./mainnet.js";
 import { decimalToPrice18, HORIZON_XLM_USDC_ORDERBOOK_URL, parseHorizonOrderBook } from "./prices/index.js";
+import { RpcHttpError } from "./stellar.js";
+
+const ALL_NEEDS: MarketContextNeeds = { spot: true, perp: true };
 
 interface MarketData {
   funding_rate: bigint | string;
@@ -35,37 +38,50 @@ function snapshot(market: ContractId, network: PerpMarketSnapshot["network"], ob
 
 interface ContextOptions {
   market: ContractId;
+  needs?: MarketContextNeeds;
   fetchFn?: typeof fetch;
   onError?: (err: unknown) => void;
 }
 
-function online(network: PerpMarketSnapshot["network"], { market, fetchFn = fetch, onError }: ContextOptions): MarketContextSource {
+function online(
+  network: PerpMarketSnapshot["network"],
+  { market, needs: defaultNeeds = ALL_NEEDS, fetchFn = fetch, onError }: ContextOptions,
+): MarketContextSource {
   const rpc = new ReadOnlyRpc(network, fetchFn);
   let spot: SpotQuote | null = null;
   let perp: PerpMarketSnapshot | null = null;
   return {
-    async latest(tick) {
+    async latest(tick, callNeeds) {
+      const want = callNeeds ?? defaultNeeds;
+      if (!want.spot && !want.perp) {
+        return { spot: null, perp: null };
+      }
       const observedAt = parseUnixSeconds(Math.floor(Date.now() / 1000));
-      const readSpot = async () => {
-        const res = await fetchFn(HORIZON_XLM_USDC_ORDERBOOK_URL, { signal: AbortSignal.timeout(4000) });
-        if (!res.ok) throw new Error(`SDEX order book HTTP ${res.status}`);
-        const { bid, ask } = parseHorizonOrderBook(await res.json(), tick.feedId, observedAt);
-        spot = { venue: "sdex", observedAt, bid, ask };
-      };
-      const readPerp = async () => {
-        const [data, config] = await Promise.all([
-          rpc.simulate(market, "get_market_data"), rpc.simulate(market, "get_config"),
-        ]);
-        perp = snapshot(market, network, observedAt, data, config);
-      };
-      const results = await Promise.allSettled([readSpot(), readPerp()]);
+      const tasks: Promise<void>[] = [];
+      if (want.spot) {
+        tasks.push((async () => {
+          const res = await fetchFn(HORIZON_XLM_USDC_ORDERBOOK_URL, { signal: AbortSignal.timeout(4000) });
+          if (!res.ok) throw new RpcHttpError(res.status, `SDEX order book HTTP ${res.status}`);
+          const { bid, ask } = parseHorizonOrderBook(await res.json(), tick.feedId, observedAt);
+          spot = { venue: "sdex", observedAt, bid, ask };
+        })());
+      }
+      if (want.perp) {
+        tasks.push((async () => {
+          const [data, config] = await Promise.all([
+            rpc.simulate(market, "get_market_data"), rpc.simulate(market, "get_config"),
+          ]);
+          perp = snapshot(market, network, observedAt, data, config);
+        })());
+      }
+      const results = await Promise.allSettled(tasks);
       for (const result of results) if (result.status === "rejected") onError?.(result.reason);
-      return { spot, perp };
+      return { spot: want.spot ? spot : null, perp: want.perp ? perp : null };
     },
   };
 }
 
-function replay({ market }: ContextOptions): MarketContextSource {
+function replay({ market, needs: defaultNeeds = ALL_NEEDS }: ContextOptions): MarketContextSource {
   const { buckets, endTime } = JSON.parse(readFileSync(new URL("../fixtures/xlm-sdex-1m.json", import.meta.url), "utf8")) as {
     buckets: { time: number; avg: string }[]; endTime: string;
   };
@@ -75,9 +91,13 @@ function replay({ market }: ContextOptions): MarketContextSource {
   const quotes = buckets.reverse();
   const steps = path.steps.reverse();
   return {
-    async latest({ observedAt }) {
-      const bucket = quotes.find(row => row.time <= observedAt);
-      const step = steps.find(row => row.time <= observedAt);
+    async latest({ observedAt }, callNeeds) {
+      const want = callNeeds ?? defaultNeeds;
+      if (!want.spot && !want.perp) {
+        return { spot: null, perp: null };
+      }
+      const bucket = want.spot ? quotes.find(row => row.time <= observedAt) : undefined;
+      const step = want.perp ? steps.find(row => row.time <= observedAt) : undefined;
       const mid = bucket && decimalToPrice18(bucket.avg);
       const at = parseUnixSeconds(Math.min(end, observedAt));
       return {

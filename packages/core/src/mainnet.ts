@@ -1,6 +1,6 @@
 import { Account, Contract, Networks, TransactionBuilder, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { parseContractId, type ContractId } from "./domain.js";
-import { TESTNET_RPC_URL } from "./stellar.js";
+import { RpcHttpError, TESTNET_RPC_URL } from "./stellar.js";
 
 export const MAINNET_MARKET = parseContractId("CCFAGINF6GMNNPIHXDIUM6KOSDMTKIU5J67O5Y75MGOJAYVOVHYUP5ZB");
 const READ_METHODS = ["simulateTransaction", "getLatestLedger", "getLedgerEntries", "getEvents"] as const;
@@ -22,7 +22,7 @@ export class ReadOnlyRpc {
       signal: AbortSignal.timeout(4000),
       redirect: "error",
     });
-    if (!response.ok) throw new Error(`RPC ${method} returned ${response.status}`);
+    if (!response.ok) throw new RpcHttpError(response.status, `RPC ${method} returned ${response.status}`);
     const { error, result } = await response.json() as { error?: { message: string }; result?: unknown };
     if (error) throw new Error(error.message);
     return result;

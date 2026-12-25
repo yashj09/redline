@@ -50,7 +50,13 @@ import {
   saveRiskStateFile,
   type RiskState,
 } from "./risk.js";
-import { SimulationError, type Signer, type StellarClient } from "./stellar.js";
+import {
+  RpcHttpError,
+  SimulationError,
+  TransientRpcError,
+  type Signer,
+  type StellarClient,
+} from "./stellar.js";
 import { evaluateVerdict } from "./verdict.js";
 import {
   computeEquity,
@@ -59,6 +65,95 @@ import {
   ZENEX_DEFAULT_EXEC_FEE,
   type SignedReportRecord,
 } from "./venues/index.js";
+
+const TRANSIENT_NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ERR_NETWORK",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CLOSED",
+]);
+
+const TRANSIENT_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /\b(txBadSeq|tx_bad_seq|TRY_AGAIN_LATER)\b/i,
+  /\b(Transaction\s+NOT_FOUND|tx[_\s]+not[_\s]+found|transaction\s+not[_\s]+found)\b/i,
+  /\b(StalePrice|stale\s+(?:price|report))\b/i,
+  /\b(rpc\s+timeout|request\s+timeout|timed?\s*out)\b/i,
+  /\b(?:HTTP|returned|status(?:\s+code)?)\s+(?:429|5\d{2})\b/i,
+];
+
+const JSON_RPC_INTERNAL_ERROR = -32603;
+
+function isTransientHttpStatus(status: unknown): boolean {
+  return typeof status === "number" && (status === 429 || (status >= 500 && status < 600));
+}
+
+function hasTransientNetworkCode(err: unknown, depth = 0): boolean {
+  if (!err || typeof err !== "object" || depth > 4) return false;
+  const rec = err as { code?: unknown; cause?: unknown };
+  if (typeof rec.code === "string" && TRANSIENT_NETWORK_CODES.has(rec.code)) {
+    return true;
+  }
+  return rec.cause !== undefined && hasTransientNetworkCode(rec.cause, depth + 1);
+}
+
+export function errorMessage(err: unknown): string {
+  const message = (err as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" ? message : String(err);
+}
+
+export function isTransientError(err: unknown): boolean {
+  if (err instanceof TransientRpcError) return true;
+  if (err instanceof RpcHttpError) return isTransientHttpStatus(err.status);
+  if (err instanceof SimulationError) return err.contractErrorCode === 740;
+  if (!err || typeof err !== "object") return false;
+
+  const rec = err as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    response?: { status?: unknown };
+  };
+
+  // stellar-sdk throws the raw JSON-RPC error object, not an Error.
+  if (rec.code === JSON_RPC_INTERNAL_ERROR) return true;
+  if (rec.name === "TimeoutError" || rec.name === "AbortError") return true;
+  if (
+    isTransientHttpStatus(rec.status) ||
+    isTransientHttpStatus(rec.statusCode) ||
+    isTransientHttpStatus(rec.response?.status)
+  ) {
+    return true;
+  }
+  if (hasTransientNetworkCode(err)) return true;
+
+  if (
+    err instanceof TypeError &&
+    typeof rec.message === "string" &&
+    /\b(fetch failed|failed to fetch|networkerror)\b/i.test(rec.message)
+  ) {
+    return true;
+  }
+
+  if (typeof rec.message === "string") {
+    for (const pattern of TRANSIENT_MESSAGE_PATTERNS) {
+      if (pattern.test(rec.message)) return true;
+    }
+  }
+  return false;
+}
 
 export interface RunnerClock {
   now(tick: PriceTick): UnixSeconds;
@@ -315,7 +410,10 @@ export class Runner<S> {
       options.continueOnTransientError ?? options.runMode !== "replay";
 
     this.contextSource = options.contextSource ?? MARKET_CONTEXT_SOURCES[options.runMode]({
-      market: options.venue.market, fetchFn: options.fetchFn, onError: options.onError,
+      market: options.venue.market,
+      needs: options.strategy.needs,
+      fetchFn: options.fetchFn,
+      onError: options.onError,
     });
     this.priceSource =
       options.priceSource ??
@@ -482,11 +580,10 @@ export class Runner<S> {
           outcome: { kind: "skipped" },
         };
       }
-      if (this.continueOnTransientError) {
-        const message = err instanceof Error ? err.message : String(err);
-        this.options.onError?.(err);
+      this.options.onError?.(err);
+      if (this.continueOnTransientError && isTransientError(err)) {
         return {
-          verdict: { kind: "blocked", by: "chain", reason: `transient error: ${message}` },
+          verdict: { kind: "blocked", by: "chain", reason: `transient error: ${errorMessage(err)}` },
           outcome: { kind: "skipped" },
         };
       }
@@ -530,11 +627,11 @@ export class Runner<S> {
       [snapshot, positions, context] = await Promise.all([
         this.stateSource.read(),
         this.adapter.positions(this.options.mandate.id),
-        this.contextSource.latest(tick),
+        this.contextSource.latest(tick, this.options.strategy.needs),
       ]);
     } catch (err) {
-      if (this.continueOnTransientError) {
-        this.options.onError?.(err);
+      this.options.onError?.(err);
+      if (this.continueOnTransientError && isTransientError(err)) {
         return;
       }
       throw err;
@@ -681,8 +778,8 @@ export class Runner<S> {
           this.roundTripComplete = true;
         }
       } catch (err) {
-        if (!this.continueOnTransientError) throw err;
         this.options.onError?.(err);
+        if (!this.continueOnTransientError || !isTransientError(err)) throw err;
       }
     }
 

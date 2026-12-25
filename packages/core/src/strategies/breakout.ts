@@ -43,6 +43,7 @@ export function createBreakoutStrategy(options: Partial<BreakoutConfig> & Pick<O
   return {
     id: parseStrategyId("breakout"),
     name: "Volatility Breakout",
+    needs: { spot: false, perp: false },
     init: () => ({ history: [], extreme: null }),
     decide(prev, obs, limits) {
       const px = obs.tick.price;

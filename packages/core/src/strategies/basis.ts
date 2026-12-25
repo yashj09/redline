@@ -12,6 +12,7 @@ export function createBasisStrategy(options: Partial<BasisConfig> & Pick<OrderCo
   return {
     id: parseStrategyId("basis"),
     name: "SDEX Basis",
+    needs: { spot: true, perp: false },
     init: () => null,
     decide(_, obs, limits) {
       const { tick, spot } = obs;

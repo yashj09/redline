@@ -62,6 +62,7 @@ export function createTrendStrategy(
   return {
     id,
     name: `Trend Follower (EMA ${config.fastPeriod}/${config.slowPeriod})`,
+    needs: { spot: false, perp: false },
     init(): TrendState {
       return { fastEma: null, slowEma: null, ticksSeen: 0 };
     },

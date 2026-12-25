@@ -7,6 +7,7 @@ import {
   type PriceTick,
   type UnixSeconds,
 } from "../domain.js";
+import { RpcHttpError } from "../stellar.js";
 import { applyHalfSpread, decimalToPrice18 } from "./decimal.js";
 
 export const HORIZON_XLM_USDC_ORDERBOOK_URL =
@@ -105,7 +106,7 @@ async function fetchJsonWithTimeout(
   try {
     const res = await fetchFn(url, { signal: controller.signal });
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status} from ${url}`);
+      throw new RpcHttpError(res.status, `HTTP ${res.status} from ${url}`);
     }
     return await res.json();
   } finally {

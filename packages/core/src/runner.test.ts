@@ -29,7 +29,8 @@ import {
 } from "./decision-log.js";
 import { heartbeatIntervalLedgers } from "./heartbeat.js";
 import { decimalToPrice18 } from "./prices/decimal.js";
-import { Runner } from "./runner.js";
+import { Runner, isTransientError } from "./runner.js";
+import { RpcHttpError, SimulationError, TransientRpcError } from "./stellar.js";
 import { createTrendStrategy } from "./strategies/trend.js";
 import { SimulatedVenueAdapter } from "./venues/simulated.js";
 
@@ -229,6 +230,88 @@ describe("runner replay determinism and decision log", () => {
     const succeeded = sink.records.find((d) => d.intent.kind === "open" && d.outcome.kind === "simulated");
     expect(succeeded).toBeDefined();
   });
+
+  it.each([
+    ["TransientRpcError", new TransientRpcError("missing close time"), true],
+    ["JSON-RPC internal error object", { code: -32603, message: "could not get latest ledger" }, true],
+    ["JSON-RPC invalid params object", { code: -32602, message: "invalid parameters" }, false],
+    ["RpcHttpError 429", new RpcHttpError(429, "HTTP 429 from horizon"), true],
+    ["RpcHttpError 503", new RpcHttpError(503, "RPC simulateTransaction returned 503"), true],
+    ["SimulationError #740 StalePrice", new SimulationError("stale", "HostError: Error(Contract, #740)"), true],
+    ["DOMException TimeoutError", new DOMException("The operation timed out", "TimeoutError"), true],
+    ["AbortError", Object.assign(new Error("aborted"), { name: "AbortError" }), true],
+    ["fetch TypeError with ECONNRESET cause", Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }), true],
+    ["undici connect timeout", Object.assign(new Error("connect timeout"), { code: "UND_ERR_CONNECT_TIMEOUT" }), true],
+    ["axios-like HTTP 502", Object.assign(new Error("bad gateway"), { response: { status: 502 } }), true],
+    ["TRY_AGAIN_LATER", new Error("sendTransaction=TRY_AGAIN_LATER: unknown"), true],
+    ["txBadSeq", new Error("txBadSeq"), true],
+    ["Transaction NOT_FOUND", new Error("Transaction NOT_FOUND"), true],
+    ["stale report", new Error("stale report rejected"), true],
+    ["RpcHttpError 400", new RpcHttpError(400, "HTTP 400 Bad Request"), false],
+    ["RpcHttpError 404", new RpcHttpError(404, "HTTP 404 Not Found"), false],
+    ["SimulationError #4 ModeForbids", new SimulationError("mode", "HostError: Error(Contract, #4)"), false],
+    ["programming TypeError", new TypeError("Cannot read properties of undefined (reading 'id')"), false],
+    ["testnet guard error", new Error("Submission is restricted to testnet"), false],
+    ["missing account error", new Error("Account not found: GABC"), false],
+    ["unknown generic error", new Error("unexpected bug"), false],
+  ] as const)("classifies %s as transient=%s", (_label, err, expected) => {
+    expect(isTransientError(err)).toBe(expected);
+  });
+
+  it("stops the runner and surfaces non-transient errors through onError even when continueOnTransientError is true", async () => {
+    const errors: unknown[] = [];
+    let heartbeatStopped = false;
+    const sim = new SimulatedVenueAdapter({
+      venue: VENUE,
+      initialBalance: parseTokenAmount(200_000_000n),
+    });
+    const brokenAdapter: typeof sim = Object.create(sim);
+    brokenAdapter.positions = async () => {
+      throw new TypeError("Cannot read properties of undefined (reading 'notional')");
+    };
+
+    const runner = new Runner({
+      runMode: "paper",
+      contextSource: { latest: async () => ({ spot: null, perp: null }) },
+      mandate: makeReplayMandate(),
+      venue: VENUE,
+      strategy: createTrendStrategy({ market: MARKET }),
+      venueAdapter: brokenAdapter,
+      heartbeatController: {
+        start() {},
+        async stop() {
+          heartbeatStopped = true;
+        },
+        setSending() {},
+        isSending: () => true,
+        records: () => [],
+      },
+      continueOnTransientError: true,
+      onError: (e) => errors.push(e),
+      priceSource: {
+        kind: "live",
+        latest: () => undefined,
+        subscribe: (_feed, onTick) => {
+          queueMicrotask(() => {
+            const p = decimalToPrice18("0.12");
+            onTick({
+              feedId: FEED,
+              price: p,
+              bid: p,
+              ask: p,
+              observedAt: parseUnixSeconds(Math.floor(Date.now() / 1000)),
+              source: "live",
+            });
+          });
+          return () => {};
+        },
+      },
+    });
+
+    await expect(runner.run()).rejects.toThrow("Cannot read properties of undefined");
+    expect(errors).toHaveLength(1);
+    expect(heartbeatStopped).toBe(true);
+  });
 });
 
 describe("strategy replays", () => {
@@ -324,18 +407,53 @@ it("runs a keyless shadow round trip with only Coinbase and Horizon GETs and RPC
     expect(sink.records[1]?.outcome).toMatchObject({ hypotheticalFill: sink.records[1]?.observation.tick.ask });
     for (const { observation } of sink.records) {
       expect(observation.tick).toMatchObject({ source: "mainnet", markProxy: "coinbase" });
-      expect(observation.perp?.network).toBe("mainnet");
+      expect(observation.spot?.venue).toBe("sdex");
+      expect(observation.perp).toBeNull();
     }
+    for (const [url, init] of fetchFn.mock.calls) {
+      expect(String(url).includes("horizon") || String(url).includes("coinbase")).toBe(true);
+      expect(init?.method ?? "GET").toBe("GET");
+    }
+
+    // Carry needs perp only: verify RPC simulateTransaction runs and Horizon SDEX is never fetched.
+    fetchFn.mockClear();
+    prices.push("0.111");
+    const carrySink = new InMemoryDecisionSink();
+    const carryRun = new Runner({
+      ...options,
+      strategy: STRATEGIES.carry.create(venue.market),
+      decisionSink: carrySink,
+      maxTicks: 1,
+    }).run();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await carryRun;
+    expect(carrySink.records[0]?.observation.perp?.network).toBe("mainnet");
+    expect(carrySink.records[0]?.observation.spot).toBeNull();
     const methods = [];
     for (const [url, init] of fetchFn.mock.calls) {
-      if (String(url).includes("horizon") || String(url).includes("coinbase")) {
-        expect(init?.method ?? "GET").toBe("GET");
-      } else {
+      expect(String(url)).not.toContain("horizon");
+      if (!String(url).includes("coinbase")) {
         methods.push(JSON.parse(String(init?.body)).method);
       }
     }
     expect(methods).not.toContain("sendTransaction");
-    expect(methods).toEqual(Array(6).fill("simulateTransaction"));
+    expect(methods).toEqual(["simulateTransaction", "simulateTransaction"]);
+
+    // Trend needs neither spot nor perp: only Coinbase mark proxy is fetched.
+    fetchFn.mockClear();
+    prices.push("0.111");
+    const trendSink = new InMemoryDecisionSink();
+    const trendRun = new Runner({
+      ...options,
+      strategy: STRATEGIES.trend.create(venue.market),
+      decisionSink: trendSink,
+      maxTicks: 1,
+    }).run();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await trendRun;
+    expect(trendSink.records[0]?.observation.spot).toBeNull();
+    expect(trendSink.records[0]?.observation.perp).toBeNull();
+    expect(fetchFn.mock.calls.every(([url]) => String(url).includes("coinbase"))).toBe(true);
   } finally {
     vi.useRealTimers();
   }

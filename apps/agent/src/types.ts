@@ -143,6 +143,8 @@ export interface AdoptPlanResponseView {
   readonly loans: readonly AdoptPlanEntryView[];
 }
 
+export type AgentStatus = "running" | "stopped" | "errored";
+
 export interface StrategyRow {
   readonly mandateId: ContractId;
   readonly strategy: StrategyId;
@@ -157,6 +159,8 @@ export interface StrategyRow {
   readonly health: StrategyHealth;
   readonly heartbeat: HeartbeatView;
   readonly agentRunning: boolean;
+  readonly agentStatus: AgentStatus;
+  readonly agentError: string | null;
   readonly lending: LendingView;
 }
 

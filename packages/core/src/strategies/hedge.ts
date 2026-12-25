@@ -87,6 +87,7 @@ export function createHedgeStrategy(
   return {
     id: parseStrategyId("loan-protection"),
     name: "Loan Protection",
+    needs: { spot: false, perp: false },
 
     init(): HedgeState {
       return { ticksSeen: 0, lastHealth: null };

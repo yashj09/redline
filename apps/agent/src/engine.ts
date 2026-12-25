@@ -15,6 +15,7 @@ import {
   MandateClient,
   PORTAGE_TESTNET_RECEIVER,
   Runner,
+  errorMessage,
   STROOPS,
   SimulatedVenueAdapter,
   StellarClient,
@@ -191,6 +192,7 @@ interface ManagedMandate {
   runnerAbort: AbortController | null;
   runnerPromise: Promise<unknown> | null;
   heartbeatController: HeartbeatController | null;
+  agentError: string | null;
 }
 
 interface PoolRateCache {
@@ -530,6 +532,7 @@ export class AgentEngine {
           runnerAbort: null,
           runnerPromise: null,
           heartbeatController: null,
+          agentError: null,
         });
         const storedTxs = readMandateTxs(this.repoRoot, config.mandateId, 50);
         for (const tx of storedTxs) {
@@ -843,6 +846,8 @@ export class AgentEngine {
           sending: entry.heartbeatSending,
         },
         agentRunning: entry.runner !== null,
+        agentStatus: entry.runner !== null ? "running" : entry.agentError ? "errored" : "stopped",
+        agentError: entry.agentError,
         lending: this.buildLendingView(entry, idle),
       });
     }
@@ -1089,6 +1094,7 @@ export class AgentEngine {
       runnerAbort: null,
       runnerPromise: null,
       heartbeatController: null,
+      agentError: null,
     });
     await this.refreshLiveState();
   }
@@ -1456,6 +1462,7 @@ export class AgentEngine {
           runnerAbort: null,
           runnerPromise: null,
           heartbeatController: null,
+          agentError: null,
         });
         const hash = syntheticPaperHash(`paper-deploy-${mandateId}`);
         const tx: TxRecord = {
@@ -1848,11 +1855,12 @@ export class AgentEngine {
       },
       onError: (err) => {
         console.error(
-          `[agent] runner(${mandateId}) transient error: ${err instanceof Error ? err.message : String(err)}`,
+          `[agent] runner(${mandateId}) error: ${errorMessage(err)}`,
         );
       },
     });
 
+    entry.agentError = null;
     entry.runner = runner;
     entry.runnerAbort = abortController;
     entry.heartbeatController = runner.getHeartbeatController();
@@ -1861,9 +1869,9 @@ export class AgentEngine {
     entry.runnerPromise = runner
       .run()
       .catch((err) => {
-        console.error(
-          `[agent] runner(${mandateId}) exited with error: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        const message = errorMessage(err);
+        entry.agentError = message;
+        console.error(`[agent] runner(${mandateId}) exited with error: ${message}`);
       })
       .finally(() => {
         entry.runner = null;
@@ -1878,7 +1886,11 @@ export class AgentEngine {
 
   async stopAgent(mandateId: ContractId): Promise<void> {
     const entry = this.requireMandate(mandateId);
-    if (!entry.runnerAbort) return;
+    entry.agentError = null;
+    if (!entry.runnerAbort) {
+      this.emitState();
+      return;
+    }
     entry.runnerAbort.abort();
     await entry.runnerPromise;
     this.emitState();

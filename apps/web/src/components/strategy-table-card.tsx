@@ -151,9 +151,24 @@ export function StrategyTableCard({
                         <span className="font-mono text-xs font-medium">
                           {shortAddress(row.mandateId)}
                         </span>
-                        <span className="text-xs text-muted-foreground">
-                          {row.runMode}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">
+                            {row.runMode}
+                          </span>
+                          {row.agentStatus === "errored" && (
+                            <Badge variant="destructive" title={row.agentError ?? "Agent stopped with error"}>
+                              Errored
+                            </Badge>
+                          )}
+                        </div>
+                        {row.agentError && (
+                          <span
+                            className="max-w-[200px] truncate text-[11px] text-destructive"
+                            title={row.agentError}
+                          >
+                            {row.agentError}
+                          </span>
+                        )}
                       </div>
                     </TableCell>
                     <TableCell onClick={event => event.stopPropagation()}>

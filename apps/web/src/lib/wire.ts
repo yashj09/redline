@@ -191,6 +191,8 @@ export interface ExplanationEventView {
   readonly explanation: ExplanationView;
 }
 
+export type AgentStatus = "running" | "stopped" | "errored";
+
 export interface StrategyRow {
   readonly strategyKind: string;
   readonly mandateId: ContractId;
@@ -205,6 +207,8 @@ export interface StrategyRow {
   readonly health: StrategyHealth;
   readonly heartbeat: HeartbeatView;
   readonly agentRunning: boolean;
+  readonly agentStatus: AgentStatus;
+  readonly agentError: string | null;
   readonly lending: LendingView;
 }
 
@@ -638,9 +642,17 @@ export function parseExplanationEvent(raw: unknown): ExplanationEventView {
   };
 }
 
+function parseAgentStatus(raw: unknown, agentRunning: boolean, agentError: string | null): AgentStatus {
+  if (raw === "running" || raw === "stopped" || raw === "errored") return raw;
+  if (agentRunning) return "running";
+  return agentError ? "errored" : "stopped";
+}
+
 function parseStrategyRow(raw: unknown): StrategyRow {
   const obj = asRecord(raw, "StrategyRow");
   const hb = asRecord(obj.heartbeat, "HeartbeatView");
+  const agentRunning = Boolean(obj.agentRunning);
+  const agentError = typeof obj.agentError === "string" && obj.agentError.length > 0 ? obj.agentError : null;
   return {
     mandateId: parseContractId(obj.mandateId),
     strategy: parseStrategyId(obj.strategy),
@@ -659,7 +671,9 @@ function parseStrategyRow(raw: unknown): StrategyRow {
       lapsesAtLedger: Number(hb.lapsesAtLedger),
       sending: Boolean(hb.sending),
     },
-    agentRunning: Boolean(obj.agentRunning),
+    agentRunning,
+    agentStatus: parseAgentStatus(obj.agentStatus, agentRunning, agentError),
+    agentError,
     lending: parseLendingView(obj.lending),
   };
 }

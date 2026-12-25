@@ -40,3 +40,48 @@ it.each(["paper", "live", "shadow"] as const)("preserves last successful %s samp
   expect(cached.spot).toBe(good.spot);
   expect(cached.perp).toBe(good.perp);
 });
+
+it("fetches only the market context dimensions declared by needs", async () => {
+  const data = {
+    accrued_at: 100n, funding_rate: 123n, funding_min: 1n, borrow_rate: 2n,
+    increased_borrow_rate: 3n, tokens: { long: 4n, short: 5n }, notional: { long: 6n, short: 7n },
+  };
+  const fetchFn = vi.fn(async (url: RequestInfo | URL) =>
+    Response.json(String(url).includes("order_book")
+      ? { bids: [{ price: "0.11" }], asks: [{ price: "0.12" }] }
+      : { result: { results: [{ xdr: nativeToScVal(data).toXDR("base64") }] } }),
+  );
+
+  const noneSource = MARKET_CONTEXT_SOURCES.paper({
+    market: MAINNET_MARKET,
+    needs: { spot: false, perp: false },
+    fetchFn,
+  });
+  expect(await noneSource.latest(tick)).toEqual({ spot: null, perp: null });
+  expect(fetchFn).not.toHaveBeenCalled();
+
+  const spotOnly = MARKET_CONTEXT_SOURCES.paper({
+    market: MAINNET_MARKET,
+    needs: { spot: true, perp: false },
+    fetchFn,
+  });
+  const spotCtx = await spotOnly.latest(tick);
+  expect(spotCtx.spot?.venue).toBe("sdex");
+  expect(spotCtx.perp).toBeNull();
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  expect(String(fetchFn.mock.calls[0]![0])).toContain("order_book");
+
+  fetchFn.mockClear();
+  const perpOnly = MARKET_CONTEXT_SOURCES.shadow({
+    market: MAINNET_MARKET,
+    needs: { spot: false, perp: true },
+    fetchFn,
+  });
+  const perpCtx = await perpOnly.latest(tick);
+  expect(perpCtx.spot).toBeNull();
+  expect(perpCtx.perp?.network).toBe("mainnet");
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+  for (const [url] of fetchFn.mock.calls) {
+    expect(String(url)).not.toContain("order_book");
+  }
+});

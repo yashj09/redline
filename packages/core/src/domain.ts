@@ -270,13 +270,18 @@ export interface PerpMarketSnapshot {
   readonly increasedBorrowRate: Rate18;
 }
 
+export interface MarketContextNeeds {
+  readonly spot: boolean;
+  readonly perp: boolean;
+}
+
 export interface MarketContext {
   readonly spot: SpotQuote | null;
   readonly perp: PerpMarketSnapshot | null;
 }
 
 export interface MarketContextSource {
-  latest(tick: PriceTick): Promise<MarketContext>;
+  latest(tick: PriceTick, needs?: MarketContextNeeds): Promise<MarketContext>;
 }
 
 export interface Observation extends MarketContext {
@@ -290,6 +295,7 @@ export interface Observation extends MarketContext {
 export interface Strategy<S> {
   readonly id: StrategyId;
   readonly name: string;
+  readonly needs?: MarketContextNeeds;
   init(): S;
   decide(state: S, obs: Observation, limits: Limits): { state: S; intent: Intent; rationale: string };
 }

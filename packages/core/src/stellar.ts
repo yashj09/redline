@@ -140,6 +140,20 @@ export class SimulationError extends Error {
   }
 }
 
+export class RpcHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "RpcHttpError";
+    this.status = status;
+  }
+}
+
+export class TransientRpcError extends Error {
+  override readonly name = "TransientRpcError";
+}
+
 export interface Signer {
   readonly address: AccountId;
   sign(tx: Transaction): Transaction;
@@ -293,7 +307,9 @@ export class StellarClient {
     });
     const first = ledgers.ledgers[0];
     if (!first) {
-      throw new Error(`Could not fetch ledger close time for sequence ${latest.sequence}`);
+      throw new TransientRpcError(
+        `Could not fetch ledger close time for sequence ${latest.sequence}`,
+      );
     }
     return {
       sequence: parseLedgerSeq(latest.sequence),
@@ -346,7 +362,7 @@ export class StellarClient {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: { hash } }),
     });
     if (!res.ok) {
-      throw new Error(`RPC getTransaction HTTP ${res.status} for ${hash}`);
+      throw new RpcHttpError(res.status, `RPC getTransaction HTTP ${res.status} for ${hash}`);
     }
     const json = (await res.json()) as { result: RawGetTransactionResult };
     return json.result;

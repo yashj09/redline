@@ -38,6 +38,7 @@ export function createCarryStrategy(options: Partial<CarryConfig> & Pick<OrderCo
   return {
     id: parseStrategyId("carry"),
     name: "Funding Carry",
+    needs: { spot: false, perp: true },
     init: () => null,
     decide(_, obs, limits) {
       const { perp, tick } = obs;
