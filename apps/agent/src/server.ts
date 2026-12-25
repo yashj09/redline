@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   MODES,
+  errorMessage,
   parseAccountId,
   parseBps,
   parseContractId,
@@ -553,7 +554,7 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
                     : err instanceof TypeError || err instanceof RangeError
                       ? 400
                       : 500;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorMessage(err);
       if (status >= 500 && !(err instanceof AiDisabledError)) {
         console.error(`[agent] ${method} ${path} failed:`, err);
       }

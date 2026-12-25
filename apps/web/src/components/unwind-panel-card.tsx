@@ -96,7 +96,7 @@ export function UnwindPanelCard({
               <div className="flex flex-col gap-1 rounded-lg border border-border p-2.5">
                 <span className="text-xs text-muted-foreground">Unwindable</span>
                 <Badge variant={selectedStrategy.unwindable ? "destructive" : "outline"}>
-                  {selectedStrategy.unwindable ?? "Not yet"}
+                  {selectedStrategy.lifecycle === "Unwound" ? "Unwound" : (selectedStrategy.unwindable ?? "Not yet")}
                 </Badge>
               </div>
             </div>

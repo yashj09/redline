@@ -333,7 +333,7 @@ export class AgentEngine {
             },
             onError: (err, decisionId) => {
               console.error(
-                `[agent] AI explanation skipped for ${decisionId}: ${err instanceof Error ? err.message : String(err)}`,
+                `[agent] AI explanation skipped for ${decisionId}: ${errorMessage(err)}`,
               );
             },
           })
@@ -349,7 +349,7 @@ export class AgentEngine {
     this.priceSource = new SwitchablePriceSource({
       intervalMs: this.tickIntervalMs,
       onError: (err) => {
-        console.error(`[agent] price feed error: ${err instanceof Error ? err.message : String(err)}`);
+        console.error(`[agent] price feed error: ${errorMessage(err)}`);
       },
     });
 
@@ -642,7 +642,7 @@ export class AgentEngine {
           entry.positions = positions;
         } catch (err) {
           console.error(
-            `[agent] refresh mandate ${entry.config.mandateId} error: ${err instanceof Error ? err.message : String(err)}`,
+            `[agent] refresh mandate ${entry.config.mandateId} error: ${errorMessage(err)}`,
           );
         }
       }
@@ -655,7 +655,7 @@ export class AgentEngine {
       }
       this.emitState();
     } catch (err) {
-      console.error(`[agent] refresh state error: ${err instanceof Error ? err.message : String(err)}`);
+      console.error(`[agent] refresh state error: ${errorMessage(err)}`);
     }
   }
 
