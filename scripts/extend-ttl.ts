@@ -26,15 +26,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
 const deploymentsPath = resolve(repoRoot, "deployments/testnet.json");
 
-const DEFAULT_BASE_TARGET_ISO = "2027-01-31T00:00:00Z";
-const DEFAULT_SAFETY_MARGIN_DAYS = 7;
+const DEFAULT_REQUIRED_ISO = "2027-01-31T00:00:00Z";
+const EXTEND_MARGIN_DAYS = 7;
 const DEFAULT_MAX_ENTRY_TTL = 3_110_400;
 const FALLBACK_SECONDS_PER_LEDGER = 5.0;
 const LEDGER_QUERY_BATCH_SIZE = 150;
 const RESTORE_BATCH_SIZE = 8;
 const EXTEND_DATA_BATCH_SIZE = 40;
 const EXTEND_CODE_BATCH_SIZE = 6;
-const EXTEND_INCLUSION_BUFFER_LEDGERS = 120;
 
 type EntryKind = "instance" | "code" | "data";
 type EntryStatus = "ok" | "short" | "archived";
@@ -57,14 +56,13 @@ interface EntryReport {
 interface CliArgs {
   readonly checkOnly: boolean;
   readonly recordTxs: boolean;
-  readonly targetDate: Date;
-  readonly targetLabel: string;
+  readonly requiredUntil: Date;
 }
 
 function parseArgs(argv: readonly string[]): CliArgs {
   let checkOnly = false;
   let recordTxs = false;
-  let untilRaw: string | undefined;
+  let untilRaw = DEFAULT_REQUIRED_ISO;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -73,15 +71,12 @@ function parseArgs(argv: readonly string[]): CliArgs {
     } else if (arg === "--record") {
       recordTxs = true;
     } else if (arg === "--until") {
-      untilRaw = argv[i + 1];
-      if (!untilRaw) {
-        throw new Error("--until requires an ISO date argument");
-      }
+      untilRaw = argv[i + 1] ?? "";
       i += 1;
     } else if (arg === "--help" || arg === "-h") {
       console.log(
         "Usage: scripts/extend-ttl.sh [--check] [--until <ISO date>] [--record]\n" +
-          `  Default target: ${DEFAULT_BASE_TARGET_ISO} + ${DEFAULT_SAFETY_MARGIN_DAYS}d safety margin (2027-02-07T00:00:00Z).`,
+          `  Entries must stay live until the date (default ${DEFAULT_REQUIRED_ISO}); extensions add ${EXTEND_MARGIN_DAYS} days.`,
       );
       process.exit(0);
     } else {
@@ -89,27 +84,11 @@ function parseArgs(argv: readonly string[]): CliArgs {
     }
   }
 
-  if (untilRaw) {
-    const parsed = new Date(untilRaw);
-    if (Number.isNaN(parsed.getTime())) {
-      throw new Error(`Invalid --until ISO date: ${untilRaw}`);
-    }
-    return {
-      checkOnly,
-      recordTxs,
-      targetDate: parsed,
-      targetLabel: parsed.toISOString(),
-    };
+  const requiredUntil = new Date(untilRaw);
+  if (Number.isNaN(requiredUntil.getTime())) {
+    throw new Error(`--until needs an ISO date, got "${untilRaw}"`);
   }
-
-  const baseMs = Date.parse(DEFAULT_BASE_TARGET_ISO);
-  const withMargin = new Date(baseMs + DEFAULT_SAFETY_MARGIN_DAYS * 86_400_000);
-  return {
-    checkOnly,
-    recordTxs,
-    targetDate: withMargin,
-    targetLabel: `${withMargin.toISOString()} (${DEFAULT_BASE_TARGET_ISO} + ${DEFAULT_SAFETY_MARGIN_DAYS}d margin)`,
-  };
+  return { checkOnly, recordTxs, requiredUntil };
 }
 
 function makeContractDataKey(contractId: string, key: xdr.ScVal): xdr.LedgerKey {
@@ -185,7 +164,7 @@ interface NetworkTiming {
   readonly extendTo: number;
 }
 
-async function readNetworkTiming(server: rpc.Server, targetDate: Date): Promise<NetworkTiming> {
+async function readNetworkTiming(server: rpc.Server, requiredUntil: Date): Promise<NetworkTiming> {
   const [health, archivalRes] = await Promise.all([
     server.getHealth(),
     server.getLedgerEntries(
@@ -225,22 +204,16 @@ async function readNetworkTiming(server: rpc.Server, targetDate: Date): Promise<
   }
 
   const maxExtendTo = maxEntryTtl - 1;
-  const targetUnixSec = Math.floor(targetDate.getTime() / 1000);
-  const rawLedgersNeeded = Math.max(0, Math.ceil((targetUnixSec - latestCloseTime) / secondsPerLedger));
-
-  let ledgersNeeded = rawLedgersNeeded;
-  if (rawLedgersNeeded > maxExtendTo) {
-    console.warn(
-      `[warn] Requested target requires ${rawLedgersNeeded} ledgers, exceeding network maxEntryTtl (${maxEntryTtl}); clamping to ${maxExtendTo} ledgers.`,
+  const secondsNeeded = Math.max(0, requiredUntil.getTime() / 1000 - latestCloseTime);
+  const ledgersNeeded = Math.ceil(secondsNeeded / secondsPerLedger);
+  const marginLedgers = Math.ceil((EXTEND_MARGIN_DAYS * 86_400) / secondsPerLedger);
+  if (ledgersNeeded > maxExtendTo) {
+    throw new Error(
+      `${requiredUntil.toISOString()} is ${ledgersNeeded} ledgers away; the network allows at most ${maxExtendTo}.`,
     );
-    ledgersNeeded = maxExtendTo;
   }
-
   const targetLedger = latestLedger + ledgersNeeded;
-  const extendTo =
-    ledgersNeeded === 0
-      ? 0
-      : Math.min(ledgersNeeded + EXTEND_INCLUSION_BUFFER_LEDGERS, maxExtendTo);
+  const extendTo = Math.min(ledgersNeeded + marginLedgers, maxExtendTo);
 
   return {
     latestLedger,
@@ -500,9 +473,9 @@ async function main(): Promise<void> {
   const deployment = loadDeploymentRecord(deploymentsPath);
   const stellar = new StellarClient();
 
-  let timing = await readNetworkTiming(stellar.server, args.targetDate);
+  let timing = await readNetworkTiming(stellar.server, args.requiredUntil);
   console.log(
-    `Target: ${args.targetLabel} -> ledger ${timing.targetLedger} ` +
+    `Required until ${args.requiredUntil.toISOString()} -> ledger ${timing.targetLedger} ` +
       `(current ${timing.latestLedger}, rate ${timing.secondsPerLedger.toFixed(3)}s/ledger, maxTTL ${timing.maxEntryTtl})`,
   );
 
@@ -545,13 +518,13 @@ async function main(): Promise<void> {
       0,
     );
     restoreTxs.push(...hashes);
-    timing = await readNetworkTiming(stellar.server, args.targetDate);
+    timing = await readNetworkTiming(stellar.server, args.requiredUntil);
     state = await discoverAllEntries(stellar.server, deployment);
     reports = evaluateEntries(state.entries, state.byKey, timing);
   }
 
   const shortEntries = reports.filter((r) => r.status === "short");
-  if (shortEntries.length > 0 && timing.extendTo > 0) {
+  if (shortEntries.length > 0) {
     const uniqueNonCode = [
       ...new Map(
         shortEntries
@@ -594,7 +567,7 @@ async function main(): Promise<void> {
       );
     }
   } else if (restoreTxs.length === 0) {
-    console.log("\nAll tracked entries are already live past the target. Nothing to send.");
+    console.log("\nAll tracked entries are already live past the required date. Nothing to send.");
   }
 
   if (args.recordTxs) {
@@ -602,7 +575,7 @@ async function main(): Promise<void> {
   }
 
   console.log("\nFinal check:");
-  timing = await readNetworkTiming(stellar.server, args.targetDate);
+  timing = await readNetworkTiming(stellar.server, args.requiredUntil);
   state = await discoverAllEntries(stellar.server, deployment);
   reports = evaluateEntries(state.entries, state.byKey, timing);
   printReportTable(reports, timing);
