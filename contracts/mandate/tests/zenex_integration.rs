@@ -105,6 +105,10 @@ fn mandate_open_reduce_and_unwind_against_release_zenex_wasms() {
         || !factory_path.exists()
         || !router_path.exists()
     {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "Missing Zenex release WASMs. Run scripts/fetch-zenex-wasm.sh"
+        );
         return;
     }
 

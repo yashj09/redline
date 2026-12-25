@@ -24,9 +24,8 @@ if [[ -f "$OUT_FILE" && "${FORCE_REDEPLOY:-0}" != "1" ]]; then
   exit 0
 fi
 
-mkdir -p "$CACHE_DIR" "$LOCAL_DIR" "$ROOT_DIR/deployments"
+mkdir -p "$LOCAL_DIR" "$ROOT_DIR/deployments"
 
-# 1. Ensure deployer key exists and is funded on testnet.
 if ! DEPLOYER_ADDR="$(stellar keys address "$DEPLOYER_IDENTITY" 2>/dev/null)"; then
   echo "Generating and funding deployer key '$DEPLOYER_IDENTITY' on $NETWORK..."
   stellar keys generate --fund "$DEPLOYER_IDENTITY" --network "$NETWORK"
@@ -34,7 +33,6 @@ if ! DEPLOYER_ADDR="$(stellar keys address "$DEPLOYER_IDENTITY" 2>/dev/null)"; t
 fi
 echo "Deployer ($DEPLOYER_IDENTITY): $DEPLOYER_ADDR"
 
-# 2. Ensure ed25519 report signer exists in gitignored .local/.
 if [[ ! -f "$SIGNER_FILE" ]]; then
   echo "Generating ed25519 report signer key in $SIGNER_FILE..."
   node --input-type=module -e '
@@ -54,36 +52,8 @@ fi
 SIGNER_PUBKEY_HEX="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).publicKeyHex)' "$SIGNER_FILE")"
 echo "Report signer pubkey: $SIGNER_PUBKEY_HEX"
 
-# 3. Download unmodified Zenex v1.0.0 release WASMs.
-download_wasm() {
-  local repo="$1"
-  local tag="$2"
-  local asset="$3"
-  if [[ ! -f "$CACHE_DIR/$asset" || "${FORCE_DOWNLOAD:-0}" == "1" ]]; then
-    echo "Downloading $asset from $repo@$tag..."
-    gh release download "$tag" -R "$repo" -p "$asset" -D "$CACHE_DIR" --clobber
-  fi
-}
+WASM_SHA256="$(scripts/fetch-zenex-wasm.sh)"
 
-download_wasm "zenex-trade/zenex-contracts" "v1.0.0_oracle_cli27.0.0" "oracle_v1.0.0.wasm"
-download_wasm "zenex-trade/zenex-contracts" "v1.0.0_treasury_cli27.0.0" "treasury_v1.0.0.wasm"
-download_wasm "zenex-trade/zenex-contracts" "v1.0.0_market_cli27.0.0" "market_v1.0.0.wasm"
-download_wasm "zenex-trade/zenex-contracts" "v1.0.0_strategy-vault_cli27.0.0" "strategy-vault_v1.0.0.wasm"
-download_wasm "zenex-trade/zenex-contracts" "v1.0.0_factory_cli27.0.0" "factory_v1.0.0.wasm"
-download_wasm "zenex-trade/zenex-util-contracts" "v1.0.0_market-router_cli27.0.0" "market-router_v1.0.0.wasm"
-
-sha256_file() {
-  shasum -a 256 "$1" | awk '{print $1}'
-}
-
-SHA_ORACLE="$(sha256_file "$CACHE_DIR/oracle_v1.0.0.wasm")"
-SHA_TREASURY="$(sha256_file "$CACHE_DIR/treasury_v1.0.0.wasm")"
-SHA_MARKET="$(sha256_file "$CACHE_DIR/market_v1.0.0.wasm")"
-SHA_VAULT="$(sha256_file "$CACHE_DIR/strategy-vault_v1.0.0.wasm")"
-SHA_FACTORY="$(sha256_file "$CACHE_DIR/factory_v1.0.0.wasm")"
-SHA_ROUTER="$(sha256_file "$CACHE_DIR/market-router_v1.0.0.wasm")"
-
-# 4. Build our verifier WASM.
 echo "Building redline-verifier..."
 stellar contract build --package redline-verifier
 VERIFIER_WASM="$ROOT_DIR/target/wasm32v1-none/release/redline_verifier.wasm"
@@ -255,12 +225,7 @@ OUT_FILE="$OUT_FILE" \
 USDC_TOKEN="$USDC_TOKEN" \
 FEED_ID="$FEED_ID" \
 SIGNER_PUBKEY_HEX="$SIGNER_PUBKEY_HEX" \
-SHA_ORACLE="$SHA_ORACLE" \
-SHA_TREASURY="$SHA_TREASURY" \
-SHA_MARKET="$SHA_MARKET" \
-SHA_VAULT="$SHA_VAULT" \
-SHA_FACTORY="$SHA_FACTORY" \
-SHA_ROUTER="$SHA_ROUTER" \
+WASM_SHA256="$WASM_SHA256" \
 VERIFIER_ID="$VERIFIER_ID" \
 ORACLE_ID="$ORACLE_ID" \
 TREASURY_ID="$TREASURY_ID" \
@@ -297,14 +262,7 @@ node -e '
     deployedAt: new Date().toISOString(),
     zenex: {
       release: "v1.0.0",
-      wasmSha256: {
-        oracle: env.SHA_ORACLE,
-        treasury: env.SHA_TREASURY,
-        market: env.SHA_MARKET,
-        "strategy-vault": env.SHA_VAULT,
-        factory: env.SHA_FACTORY,
-        "market-router": env.SHA_ROUTER,
-      },
+      wasmSha256: JSON.parse(env.WASM_SHA256),
     },
     token: env.USDC_TOKEN,
     feedId: env.FEED_ID,
