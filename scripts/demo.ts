@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
 
+const SHUTDOWN_GRACE_MS = 5_000;
+
 function parseArgs(argv: readonly string[]): {
   mode: "paper" | "live";
   agentPort: number;
@@ -44,8 +46,8 @@ function parseArgs(argv: readonly string[]): {
 async function waitForHealth(url: string, proc: ChildProcess, timeoutMs = 45_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (proc.exitCode !== null) {
-      throw new Error(`Agent process exited early with code ${proc.exitCode}`);
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      throw new Error(`Agent process exited early (code=${proc.exitCode ?? "null"}, signal=${proc.signalCode ?? "null"})`);
     }
     try {
       const res = await fetch(url);
@@ -58,6 +60,43 @@ async function waitForHealth(url: string, proc: ChildProcess, timeoutMs = 45_000
   throw new Error(`Timed out waiting for agent health at ${url}`);
 }
 
+const children: ChildProcess[] = [];
+let shuttingDown = false;
+
+/** Signal a child's process group; false once no process in it is left. Windows has no groups. */
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals | 0): boolean {
+  if (!child.pid) return false;
+  if (process.platform === "win32") return child.exitCode === null && child.kill(signal);
+  try {
+    process.kill(-child.pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function shutdown(exitCode: number): Promise<never> {
+  if (!shuttingDown) {
+    shuttingDown = true;
+    for (const child of children) signalGroup(child, "SIGTERM");
+    const deadline = Date.now() + SHUTDOWN_GRACE_MS;
+    while (Date.now() < deadline && children.some((child) => signalGroup(child, 0))) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  for (const child of children) signalGroup(child, "SIGKILL");
+  process.exit(exitCode);
+}
+
+function trackChild(child: ChildProcess, name: string): void {
+  children.push(child);
+  child.once("exit", (code) => {
+    if (shuttingDown) return;
+    console.error(`[demo] ${name} exited unexpectedly (code=${code ?? "null"}). Stopping...`);
+    void shutdown(code ?? 1);
+  });
+}
+
 async function main(): Promise<void> {
   const { mode, agentPort, webPort } = parseArgs(process.argv.slice(2));
 
@@ -67,32 +106,13 @@ async function main(): Promise<void> {
     stdio: "inherit",
   });
 
-  const children: ChildProcess[] = [];
-  let shuttingDown = false;
-
-  const cleanup = (exitCode = 0) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    for (const child of children) {
-      if (child.exitCode === null) {
-        child.kill("SIGTERM");
-      }
-    }
-    setTimeout(() => {
-      for (const child of children) {
-        if (child.exitCode === null) {
-          child.kill("SIGKILL");
-        }
-      }
-      process.exit(exitCode);
-    }, 1_500).unref();
-  };
-
-  process.once("SIGINT", () => cleanup(0));
-  process.once("SIGTERM", () => cleanup(0));
+  // A second signal skips the grace period.
+  process.on("SIGINT", () => void shutdown(0));
+  process.on("SIGTERM", () => void shutdown(0));
 
   const agentUrl = `http://127.0.0.1:${agentPort}`;
   const webUrl = `http://localhost:${webPort}`;
+  const detached = process.platform !== "win32";
 
   console.log(`[demo] Starting @redline/agent (--mode ${mode}) on ${agentUrl}...`);
   const agentProc = spawn(
@@ -101,19 +121,14 @@ async function main(): Promise<void> {
     {
       cwd: repoRoot,
       env: { ...process.env, AGENT_PORT: String(agentPort) },
-      stdio: "inherit",
+      stdio: ["ignore", "inherit", "inherit"],
+      detached,
     },
   );
-  children.push(agentProc);
-
-  agentProc.once("exit", (code) => {
-    if (!shuttingDown) {
-      console.error(`[demo] Agent exited unexpectedly (code=${code ?? "null"}). Stopping web...`);
-      cleanup(code ?? 1);
-    }
-  });
+  trackChild(agentProc, "Agent");
 
   await waitForHealth(`${agentUrl}/api/health`, agentProc);
+  if (shuttingDown) return;
 
   console.log(`[demo] Starting @redline/web on ${webUrl}...`);
   const webProc = spawn(
@@ -126,17 +141,11 @@ async function main(): Promise<void> {
         WEB_PORT: String(webPort),
         VITE_AGENT_URL: agentUrl,
       },
-      stdio: "inherit",
+      stdio: ["ignore", "inherit", "inherit"],
+      detached,
     },
   );
-  children.push(webProc);
-
-  webProc.once("exit", (code) => {
-    if (!shuttingDown) {
-      console.error(`[demo] Web exited unexpectedly (code=${code ?? "null"}). Stopping agent...`);
-      cleanup(code ?? 1);
-    }
-  });
+  trackChild(webProc, "Web");
 
   console.log(`\n[demo] Redline console ready (${mode} mode):`);
   console.log(`  Web UI:    ${webUrl}`);
@@ -144,6 +153,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
+  if (shuttingDown) return;
   console.error(`[demo] fatal: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
+  void shutdown(1);
 });
