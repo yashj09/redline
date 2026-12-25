@@ -88,7 +88,11 @@
     "day7WalletBorrow": "dc4d13622edd9753aaf9d1d3660fb6f4130561205a6a1d88dec3d0136ae8f104",
     "day7DeployMandate": "9e07c4d5d26f8b55190631ef68c464c20b914c5e4d8bbeb68ee4f6b991dae714",
     "day7AdoptLoan": "4486cab70be1c20cfbce1aaeda45feebd179a4e2cfd7ef73ea8daeec5d49095b",
-    "day7CloseLoan": "907e72ce3b2e54837a42d94304c64a8e2ec1a781ae03a15e3d6a6b163159e10c"
+    "day7CloseLoan": "907e72ce3b2e54837a42d94304c64a8e2ec1a781ae03a15e3d6a6b163159e10c",
+    "ttlRestore": "c6a81bfadca961dcba95c15cc7fc7428b7301799573f95a43950d11b1dc6713b",
+    "ttlExtend1": "5c59b58e5548f75ebce277bd5a3eaa503da90e358336105a788027dee82d2629",
+    "ttlExtend2": "f8ed4627693cd642dd46cacc0158f24e1be885ba1efdcebc3c4c92033f8607d3",
+    "ttlExtend3": "fd84dc51f5da4d55bc91ef84b193ab121f4961a690c049ca0af0a7210af14b33"
   },
   "mandate": {
     "wasmHash": "96539ff1be2861b076aef2f868a15aec1c2b9883db21bffab29512d7639a816d",

@@ -355,7 +355,13 @@ export class StellarClient {
   async submitOperation(
     signer: Signer,
     op: xdr.Operation,
-    opts: { classic?: boolean; pollAttempts?: number; fee?: string; timeoutSec?: number } = {},
+    opts: {
+      classic?: boolean;
+      pollAttempts?: number;
+      fee?: string;
+      timeoutSec?: number;
+      sorobanData?: xdr.SorobanTransactionData;
+    } = {},
   ): Promise<TxSubmissionResult> {
     assertTestnet(this.networkPassphrase);
     // Serialize per-account submissions so independent heartbeat and trading loops never race on sequence numbers.
@@ -365,17 +371,26 @@ export class StellarClient {
   private async submitOperationUnlocked(
     signer: Signer,
     op: xdr.Operation,
-    opts: { classic?: boolean; pollAttempts?: number; fee?: string; timeoutSec?: number } = {},
+    opts: {
+      classic?: boolean;
+      pollAttempts?: number;
+      fee?: string;
+      timeoutSec?: number;
+      sorobanData?: xdr.SorobanTransactionData;
+    } = {},
   ): Promise<TxSubmissionResult> {
     const attemptOnce = async (): Promise<TxSubmissionResult> => {
       const acct = await this.server.getAccount(signer.address);
-      const built = new TransactionBuilder(acct, {
+      const builder = new TransactionBuilder(acct, {
         fee: opts.fee ?? "100000",
         networkPassphrase: this.networkPassphrase,
       })
         .addOperation(op)
-        .setTimeout(opts.timeoutSec ?? 120)
-        .build();
+        .setTimeout(opts.timeoutSec ?? 120);
+      if (opts.sorobanData) {
+        builder.setSorobanData(opts.sorobanData);
+      }
+      const built = builder.build();
 
       let prepared: Transaction;
       if (opts.classic) {
