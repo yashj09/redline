@@ -3,10 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.16.1",
   "scripts": {
+    "pretest": "pnpm --filter @redline/core build",
     "test": "vitest run",
+    "pretypecheck": "pnpm --filter @redline/core build",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
+    "precli": "pnpm --filter @redline/core build",
     "cli": "pnpm --filter @redline/cli start",
     "demo": "tsx scripts/demo.ts --mode paper",
     "demo:live": "tsx scripts/demo.ts --mode live"
