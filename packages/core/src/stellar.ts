@@ -225,10 +225,24 @@ export function deriveContractId(
   return parseContractId(StrKey.encodeContract(stellarHash(preimage.toXDR())));
 }
 
+const FRIENDBOT_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
+
 export async function fundFriendbot(publicKey: AccountId): Promise<void> {
-  const res = await fetch(`${FRIENDBOT_URL}?addr=${encodeURIComponent(publicKey)}`);
-  if (!res.ok) {
-    throw new Error(`Friendbot failed for ${publicKey}: ${res.status} ${await res.text()}`);
+  const url = `${FRIENDBOT_URL}?addr=${encodeURIComponent(publicKey)}`;
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await fetch(url).catch((err: unknown) => err as Error);
+    if (res instanceof Response && res.ok) return;
+
+    const detail = res instanceof Response ? `${res.status} ${await res.text()}` : res.message;
+    // A failed request may still have funded the account.
+    if (/already funded/i.test(detail)) return;
+
+    const delay = FRIENDBOT_RETRY_DELAYS_MS[attempt];
+    const retryable = !(res instanceof Response) || res.status === 429 || res.status >= 500;
+    if (!retryable || delay === undefined) {
+      throw new Error(`Friendbot failed for ${publicKey}: ${detail}`);
+    }
+    await new Promise((r) => setTimeout(r, delay));
   }
 }
 
