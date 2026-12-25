@@ -33,14 +33,75 @@ class HttpError extends Error {
   }
 }
 
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+function isLoopbackHostHeader(raw: string | undefined): boolean {
+  if (!raw || /[\s/@?#\\]/.test(raw)) return false;
+  try {
+    const parsed = new URL(`http://${raw}`);
+    return (
+      LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase()) &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      parsed.pathname === "/" &&
+      parsed.search === "" &&
+      parsed.hash === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackHttpOrigin(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === "http:" &&
+      LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase()) &&
+      parsed.origin === raw
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isJsonContentType(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const mediaType = raw.split(";")[0]?.trim().toLowerCase();
+  return mediaType === "application/json";
+}
+
+export function enforceLocalOriginAndJson(req: IncomingMessage): void {
+  const host = req.headers.host;
+  if (typeof host !== "string" || !isLoopbackHostHeader(host)) {
+    throw new HttpError(403, "Forbidden Host header");
+  }
+
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    if (typeof origin !== "string" || !isLoopbackHttpOrigin(origin)) {
+      throw new HttpError(403, "Forbidden Origin header");
+    }
+  }
+
+  if ((req.method ?? "GET") === "POST") {
+    const contentLength = req.headers["content-length"];
+    const hasTransferEncoding = req.headers["transfer-encoding"] !== undefined;
+    const hasBody =
+      hasTransferEncoding ||
+      (contentLength !== undefined && contentLength.trim() !== "" && contentLength.trim() !== "0");
+    const contentType = req.headers["content-type"];
+    if (hasBody && !isJsonContentType(contentType)) {
+      throw new HttpError(415, "Unsupported Media Type: expected application/json");
+    }
+  }
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = stringifyWithBigInt(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
-    "access-control-allow-origin": "*",
-    "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type",
   });
   res.end(payload);
 }
@@ -58,6 +119,9 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
+  if (!isJsonContentType(req.headers["content-type"])) {
+    throw new HttpError(415, "Unsupported Media Type: expected application/json");
+  }
   try {
     const parsed = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -226,17 +290,9 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
 
-    if (method === "OPTIONS") {
-      res.writeHead(204, {
-        "access-control-allow-origin": "*",
-        "access-control-allow-methods": "GET, POST, OPTIONS",
-        "access-control-allow-headers": "content-type",
-      });
-      res.end();
-      return;
-    }
-
     try {
+      enforceLocalOriginAndJson(req);
+
       if (method === "GET" && path === "/api/health") {
         sendJson(res, 200, { ok: true, runMode: engine.runMode });
         return;
@@ -282,7 +338,6 @@ export function createAgentHttpServer(engine: AgentEngine): Server {
           "content-type": "text/event-stream; charset=utf-8",
           "cache-control": "no-cache, no-transform",
           connection: "keep-alive",
-          "access-control-allow-origin": "*",
         });
         const writeEvent = (event: string, data: unknown) => {
           res.write(`event: ${event}\ndata: ${stringifyWithBigInt(data)}\n\n`);

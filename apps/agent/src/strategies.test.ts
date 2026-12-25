@@ -24,7 +24,12 @@ it("serves registry metadata, persists selection and rejects active or exposed s
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Missing test server port");
     const url = `http://127.0.0.1:${address.port}/api`;
-    const post = (path: string, body: object) => fetch(url + path, { method: "POST", body: JSON.stringify(body) });
+    const post = (path: string, body: object) =>
+      fetch(url + path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
     const strategies = await (await fetch(url + "/strategies")).json();
     expect(strategies).toMatchObject([
       { id: "trend" }, { id: "breakout" }, { id: "carry", needs: { perp: true } }, { id: "basis", needs: { spot: true } }, { id: "hedge" },
