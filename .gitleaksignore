@@ -1,0 +1,3 @@
+# Both historical lines identify the public Blend testnet USDC contract.
+9ca51b32726001fc24dc6a9382ea48cae89d88d6:deployments/testnet.json:generic-api-key:15
+3f6dcef556ddb342f5d8579174404808159ebd66:scripts/deploy-zenex.sh:generic-api-key:16
