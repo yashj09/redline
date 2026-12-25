@@ -238,4 +238,4 @@ A debt shortfall is different. Unwind can finish with a partially repaid Loan. T
 
 - [Zenex contracts](https://github.com/zenex-trade/zenex-contracts) and [router](https://github.com/zenex-trade/zenex-util-contracts) are third-party AGPL-3.0 software. We deployed the unmodified v1.0.0 release WASMs on testnet. See [Third-Party Notices](THIRD_PARTY_NOTICES.md).
 - [Blend](https://blend.capital/) provides the testnet lending pools and settlement USDC used here.
-- [Portage](https://github.com/yashj09/portage) is our separate Refinance receiver for moving debt and collateral between Blend pools.
+- [Portage](https://stellar.expert/explorer/testnet/contract/CA7YTCXKAXSJKL6LZFNH3R35EONDH2PO2PJXYCP42OIQM2YSZ52MII6E) is our separate Refinance receiver for moving debt and collateral between Blend pools.
