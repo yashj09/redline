@@ -199,13 +199,17 @@ export function StrategyTableCard({
                     <TableCell>
                       <div className="flex flex-col gap-0.5 font-mono text-xs">
                         <span>{formatUsdc(row.equity, 2)}</span>
-                        <span
-                          className={cn(
-                            row.pnl < 0n ? "text-destructive" : "text-muted-foreground",
-                          )}
-                        >
-                          {formatSignedUsdc(row.pnl, 2)}
-                        </span>
+                        {row.lifecycle === "Unwound" ? (
+                          <span className="text-muted-foreground">Paid to Owner</span>
+                        ) : (
+                          <span
+                            className={cn(
+                              row.pnl < 0n ? "text-destructive" : "text-muted-foreground",
+                            )}
+                          >
+                            {formatSignedUsdc(row.pnl, 2)}
+                          </span>
+                        )}
                       </div>
                     </TableCell>
                     <TableCell>

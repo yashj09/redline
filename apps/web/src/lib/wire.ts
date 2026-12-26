@@ -226,7 +226,7 @@ export interface TxRecord {
   readonly hash: TxHash;
   readonly status: "SUCCESS" | "FAILED";
   readonly error?: string;
-  readonly explorerUrl: string;
+  readonly explorerUrl: string | null;
 }
 
 export interface ConsoleState {
@@ -426,7 +426,7 @@ export function parseTxRecord(raw: unknown): TxRecord {
   const obj = asRecord(raw, "TxRecord");
   const status = obj.status === "SUCCESS" || obj.status === "FAILED" ? obj.status : null;
   if (!status) throw new TypeError(`Invalid TxRecord status: ${JSON.stringify(obj.status)}`);
-  if (typeof obj.label !== "string" || typeof obj.explorerUrl !== "string") {
+  if (typeof obj.label !== "string" || (typeof obj.explorerUrl !== "string" && obj.explorerUrl !== null)) {
     throw new TypeError("TxRecord missing label or explorerUrl");
   }
   return {

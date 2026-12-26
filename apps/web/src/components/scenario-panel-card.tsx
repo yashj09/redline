@@ -1,11 +1,11 @@
 import {
   AlertTriangleIcon,
-  ExternalLinkIcon,
   FlameIcon,
   RadioIcon,
   TrendingDownIcon,
   TrendingUpIcon,
 } from "lucide-react";
+import { TxLink } from "@/components/tx-link";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -125,15 +125,7 @@ export function ScenarioPanelCard({
                 <span>
                   {lastForceOpen.tx.error ?? "Transaction succeeded on-chain."}
                 </span>
-                <a
-                  href={lastForceOpen.tx.explorerUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-mono text-xs underline underline-offset-4"
-                >
-                  {shortAddress(lastForceOpen.tx.hash)}
-                  <ExternalLinkIcon className="size-3" />
-                </a>
+                <TxLink tx={lastForceOpen.tx} />
               </AlertDescription>
             </Alert>
           )}

@@ -188,7 +188,7 @@ export function readMandateTxs(repoRoot: string, mandateId: ContractId, limit = 
         hash: string;
         status: "SUCCESS" | "FAILED";
         error?: string;
-        explorerUrl: string;
+        explorerUrl: string | null;
       };
       out.push({
         at: parseUnixSeconds(parsed.at),

@@ -1471,7 +1471,7 @@ export class AgentEngine {
           label: "[paper] deploy Mandate",
           hash,
           status: "SUCCESS",
-          explorerUrl: txExplorerUrl(hash),
+          explorerUrl: null,
         };
         this.recordTx(tx);
         this.emitState();
@@ -1495,7 +1495,7 @@ export class AgentEngine {
           label: `[paper] deposit ${(Number(action.amount) / 1e7).toFixed(2)} USDC`,
           hash,
           status: "SUCCESS",
-          explorerUrl: txExplorerUrl(hash),
+          explorerUrl: null,
         };
         this.recordTx(tx);
         await this.onDepositConfirmed(action.mandateId, action.amount);
@@ -1513,7 +1513,7 @@ export class AgentEngine {
           label: `[paper] owner set_mode(${action.to})`,
           hash,
           status: "SUCCESS",
-          explorerUrl: txExplorerUrl(hash),
+          explorerUrl: null,
         };
         this.recordTx(tx);
         await this.onSetModeConfirmed(action.mandateId, action.to);
@@ -1532,7 +1532,7 @@ export class AgentEngine {
           label: "[paper] owner kill()",
           hash,
           status: "SUCCESS",
-          explorerUrl: txExplorerUrl(hash),
+          explorerUrl: null,
         };
         this.recordTx(tx);
         this.emitState();
@@ -2006,7 +2006,7 @@ export class AgentEngine {
         hash,
         status,
         ...(error ? { error } : {}),
-        explorerUrl: txExplorerUrl(hash),
+        explorerUrl: null,
       };
       this.recordTx(tx);
       this.emitState();
@@ -2160,7 +2160,7 @@ export class AgentEngine {
         label: "[paper] unwind (stranger)",
         hash,
         status: "SUCCESS",
-        explorerUrl: txExplorerUrl(hash),
+        explorerUrl: null,
       };
       this.recordTx(tx);
       this.emitState();

@@ -1,4 +1,5 @@
 import { ExternalLinkIcon, FileTextIcon, ListChecksIcon, SparklesIcon } from "lucide-react";
+import { TxLink } from "@/components/tx-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -232,15 +233,7 @@ export function ActivityLogCard({
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        <a
-                          href={tx.explorerUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 font-mono text-xs underline underline-offset-4"
-                        >
-                          {shortAddress(tx.hash)}
-                          <ExternalLinkIcon className="size-3" />
-                        </a>
+                        <TxLink tx={tx} />
                       </TableCell>
                       <TableCell className="max-w-sm whitespace-normal text-xs text-muted-foreground">
                         {tx.error ? (

@@ -1,10 +1,10 @@
 import {
-  ExternalLinkIcon,
   HeartOffIcon,
   HeartPulseIcon,
   ShieldCheckIcon,
   UserCheckIcon,
 } from "lucide-react";
+import { TxLink } from "@/components/tx-link";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -158,15 +158,7 @@ export function UnwindPanelCard({
                 {formatUsdc(lastUnwind.returnedToOwner, 2)}, bounty{" "}
                 {formatUsdc(lastUnwind.bountyPaid, 2)})
               </span>
-              <a
-                href={lastUnwind.tx.explorerUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 underline underline-offset-4"
-              >
-                {shortAddress(lastUnwind.tx.hash)}
-                <ExternalLinkIcon className="size-3" />
-              </a>
+              <TxLink tx={lastUnwind.tx} />
             </AlertDescription>
           </Alert>
         )}

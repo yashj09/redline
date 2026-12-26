@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangleIcon,
   ArrowRightLeftIcon,
-  ExternalLinkIcon,
   InfoIcon,
   RefreshCwIcon,
 } from "lucide-react";
+import { TxLink } from "@/components/tx-link";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,6 @@ import { fetchRefinancePlan } from "@/lib/api";
 import {
   formatUsdc,
   formatXlm,
-  shortAddress,
   type ContractId,
   type RefinancePlanView,
   type RunMode,
@@ -232,15 +231,7 @@ export function RefinanceCard({
               <Badge variant={lastRefinanceTx.status === "SUCCESS" ? "default" : "destructive"}>
                 Last refinance: {lastRefinanceTx.status}
               </Badge>
-              <a
-                href={lastRefinanceTx.explorerUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-mono text-primary underline-offset-4 hover:underline"
-              >
-                <span>{shortAddress(lastRefinanceTx.hash)}</span>
-                <ExternalLinkIcon className="size-3" />
-              </a>
+              <TxLink tx={lastRefinanceTx} />
             </div>
           </>
         )}

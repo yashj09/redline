@@ -178,7 +178,8 @@ export interface TxRecord {
   readonly hash: TxHash;
   readonly status: "SUCCESS" | "FAILED";
   readonly error?: string;
-  readonly explorerUrl: string;
+  /** Null for simulated transactions, which no explorer can show. */
+  readonly explorerUrl: string | null;
 }
 
 export interface ConsoleState {
