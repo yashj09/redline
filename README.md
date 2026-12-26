@@ -212,6 +212,7 @@ For each tick, the runner reads positions, computes equity and fetches the marke
 - [Mandate](contracts/mandate/src) holds funds and enforces permissions and Limits.
 - [Verifier](contracts/verifier/src) verifies ed25519 signatures on the price reports used by the Zenex oracle.
 - [Adopter](contracts/adopter/src) receives the flash loan that moves a wallet Loan.
+- [Portage](contracts/portage/src) receives the flash loan that refinances a Loan from Blend V2 to V2.1.
 - [Blend library](contracts/blend/src) shares pool types and calculations between Mandate and Adopter.
 
 The Agent API listens only on `127.0.0.1`. It accepts only loopback Hosts and, when supplied, loopback HTTP Origins. A non-transient runner error stops that runner and its Heartbeats. Unwind becomes available when the Heartbeat window lapses.
@@ -238,4 +239,13 @@ A debt shortfall is different. Unwind can finish with a partially repaid Loan. T
 
 - [Zenex contracts](https://github.com/zenex-trade/zenex-contracts) and [router](https://github.com/zenex-trade/zenex-util-contracts) are third-party AGPL-3.0 software. We deployed the unmodified v1.0.0 release WASMs on testnet. See [Third-Party Notices](THIRD_PARTY_NOTICES.md).
 - [Blend](https://blend.capital/) provides the testnet lending pools and settlement USDC used here.
-- [Portage](https://stellar.expert/explorer/testnet/contract/CA7YTCXKAXSJKL6LZFNH3R35EONDH2PO2PJXYCP42OIQM2YSZ52MII6E) is our separate Refinance receiver for moving debt and collateral between Blend pools.
+
+## Portage
+
+We built Portage on 17 December 2026 as a standalone project during this hackathon, then moved its contract here unchanged. Some TypeScript helpers in `packages/core` were adapted from its CLI.
+
+Redline uses the [receiver deployed then](https://stellar.expert/explorer/testnet/contract/CA7YTCXKAXSJKL6LZFNH3R35EONDH2PO2PJXYCP42OIQM2YSZ52MII6E). It was built with Soroban SDK 30.0.0. This workspace locks 30.1.0, so a build from here has a different WASM hash. The only difference is the SDK version recorded in the metadata; the executable code is identical.
+
+## License
+
+Redline's own code, including Portage, is under the [MIT License](LICENSE). Zenex and other third-party software keep their own licenses.
