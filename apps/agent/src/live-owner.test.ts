@@ -164,3 +164,15 @@ it("unwinds as the Owner with a freshly signed price, and keeps only the trades'
   // 16.99 of cash and 3 of margin came back from the 20 armed.
   expect(row()).toMatchObject({ lifecycle: "Unwound", equity: 0n, position: null, pnl: -100_000n });
 });
+
+it("sends the whole set of limits, and tells the contract nothing about the loss brake", async () => {
+  await act("set-limits", { changes: { maxPositionNotional: "300000000", maxDailyLoss: "9000000" } });
+  expect(calls).toMatchObject([{
+    fn: "set_limits",
+    args: [{
+      venues: [["Perp", MARKET]], max_order_notional: 200_000_000n, max_position_notional: 300_000_000n,
+      max_leverage_bps: 50_000, expires_at_ledger: 50_000, heartbeat_ledgers: 12, unwind_bounty: 1_000_000n,
+    }],
+  }]);
+  expect(row().limits.maxDailyLoss).toBe(9_000_000n);
+});

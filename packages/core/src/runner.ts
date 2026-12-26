@@ -10,6 +10,7 @@ import {
   type Intent,
   type LedgerSeq,
   type LoanSnapshot,
+  type Limits,
   type Mandate,
   type MarketContextSource,
   type MarketContext,
@@ -180,17 +181,18 @@ export interface MandateStateSource {
 
 interface MandateStateFactoryInput {
   readonly mandate: Mandate;
+  readonly limits: () => Limits;
   readonly adapter: VenueAdapter;
   readonly mandateClient?: MandateClient;
   readonly stellar?: StellarClient;
 }
 
-function virtualState({ mandate, adapter }: MandateStateFactoryInput): MandateStateSource {
+function virtualState({ mandate, limits, adapter }: MandateStateFactoryInput): MandateStateSource {
   const sim = adapter as SimulatedVenueAdapter;
   return {
     async read() {
       return {
-        mandate: { ...mandate, mode: sim.mode, lifecycle: sim.lifecycle },
+        mandate: { ...mandate, limits: limits(), mode: sim.mode, lifecycle: sim.lifecycle },
         idleBalance: sim.idleBalance,
         idleSupplies: sim.idleSupplies,
         loan: sim.loan,
@@ -203,14 +205,14 @@ const MANDATE_STATE_REGISTRY: Readonly<
   Record<RunModeSpec["execution"], (input: MandateStateFactoryInput) => MandateStateSource>
 > = {
   simulated: virtualState,
-  testnet: ({ mandateClient, stellar }) => {
+  testnet: ({ limits, mandateClient, stellar }) => {
     if (!mandateClient || !stellar) {
       throw new Error("Testnet mandate state source requires mandateClient and stellar");
     }
     return {
       async read(): Promise<MandateSnapshot> {
         const [mandate, { sequence, closeTime }] = await Promise.all([
-          mandateClient.state(),
+          mandateClient.state({ loss: limits().loss }),
           stellar.latestLedger(),
         ]);
         const lendingPools = mandate.limits.venues
@@ -397,6 +399,7 @@ export class Runner<S> {
   private roundTripComplete = false;
   private lastEquity: TokenAmount;
   private lastMode: Mandate["mode"];
+  private limits: Limits;
 
   constructor(options: RunnerOptions<S>) {
     if (options.runMode === "shadow" && (options.agentSigner || options.reportSignerSeed ||
@@ -457,8 +460,10 @@ export class Runner<S> {
       });
 
     this.clock = CLOCK_REGISTRY[this.spec.network](clock);
+    this.limits = options.mandate.limits;
     this.stateSource = MANDATE_STATE_REGISTRY[this.spec.execution]({
       mandate: options.mandate,
+      limits: () => this.limits,
       adapter: this.adapter,
       mandateClient: options.mandateClient,
       stellar: options.stellar,
@@ -502,6 +507,11 @@ export class Runner<S> {
 
   getRiskState(): RiskState | null {
     return this.riskState;
+  }
+
+  /** Takes effect on the next tick. The Strategy keeps what it has learned. */
+  setLimits(limits: Limits): void {
+    this.limits = limits;
   }
 
   resetRiskState(equity: TokenAmount, at: UnixSeconds): RiskState {

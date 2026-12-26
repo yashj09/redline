@@ -148,6 +148,7 @@ import type {
   FeedView,
   IdleSupplyRow,
   LendingView,
+  LimitChanges,
   LimitsForm,
   LoanRow,
   MandateConfigRecord,
@@ -529,14 +530,9 @@ export class AgentEngine {
 
   private async restoreStoredMandates(): Promise<void> {
     const stellar = this.stellar!;
-    const perpMetadata = perpMetadataFromDeployment(this.deployment);
     const configs = listStoredMandateConfigs(this.repoRoot, this.runMode);
     for (const config of configs) {
-      const client = new MandateClient(stellar, config.mandateId, {
-        perpMetadata,
-        strategy: config.strategy,
-        loss: config.lossLimits,
-      });
+      const client = this.mandateClient(config);
       try {
         const [mandate, unwindable] = await Promise.all([client.state(), client.unwindable()]);
         const lendingPools = mandate.limits.venues
@@ -1133,6 +1129,45 @@ export class AgentEngine {
     };
   }
 
+  /** The Mandate's limits with these changes. Throws when the result is not a valid set of limits. */
+  private changedLimits(entry: ManagedMandate, changes: LimitChanges): Limits {
+    const { limits } = entry.mandate;
+    const { expiresInLedgers, maxDailyLoss, maxDrawdownBps, ...onChain } = changes;
+    const next: Limits = {
+      ...limits,
+      ...onChain,
+      ...(expiresInLedgers === undefined
+        ? {}
+        : { expiresAtLedger: parseLedgerSeq(this.currentLedger + expiresInLedgers) }),
+      loss: {
+        maxDailyLoss: maxDailyLoss ?? limits.loss.maxDailyLoss,
+        maxDrawdownBps: maxDrawdownBps ?? limits.loss.maxDrawdownBps,
+      },
+    };
+    const check = validateLimitsForm({
+      ...next,
+      ...next.loss,
+      ...(expiresInLedgers === undefined ? {} : { expiresAtLedger: undefined, expiresInLedgers }),
+    });
+    if (!check.valid) throw new LimitsValidationError(`Invalid limits: ${check.errors.join("; ")}`);
+    return next;
+  }
+
+  /** The contract holds every limit but the loss limits, which only the Agent knows. */
+  private onLimitsChanged(entry: ManagedMandate, limits: Limits): void {
+    entry.config = { ...entry.config, lossLimits: limits.loss };
+    saveMandateConfig(this.repoRoot, entry.config);
+    entry.mandate = { ...entry.mandate, limits };
+    entry.runner?.setLimits(limits);
+    if (entry.client) entry.client = this.mandateClient(entry.config);
+  }
+
+  private mandateClient({ mandateId, strategy, lossLimits }: MandateConfigRecord): MandateClient {
+    return new MandateClient(this.stellar!, mandateId, {
+      perpMetadata: perpMetadataFromDeployment(this.deployment), strategy, loss: lossLimits,
+    });
+  }
+
   private async registerLiveMandate(
     mandateId: ContractId,
     strategyKind: StrategyKind,
@@ -1151,11 +1186,7 @@ export class AgentEngine {
     };
     saveMandateConfig(this.repoRoot, config);
 
-    const client = new MandateClient(stellar, mandateId, {
-      perpMetadata: perpMetadataFromDeployment(this.deployment),
-      strategy,
-      loss: lossLimits,
-    });
+    const client = this.mandateClient(config);
     const [mandate, unwindable] = await Promise.all([client.state(), client.unwindable()]);
     const [idleBalance, positions] = await Promise.all([
       client.idleBalance(mandate.token),
@@ -1255,6 +1286,10 @@ export class AgentEngine {
       }
     }
 
+    if (action.kind === "set-limits") {
+      this.changedLimits(this.requireMandate(action.mandateId), action.changes);
+    }
+
     const mandateId = "mandateId" in action ? action.mandateId : undefined;
     if (mandateId && this.requireMandate(mandateId).mandate.owner !== this.owner.address) {
       throw new StrategyConflict("This Mandate belongs to another Owner. Connect that account first.");
@@ -1323,6 +1358,20 @@ export class AgentEngine {
           mandateId: a.mandateId,
           onConfirmed: async () => {
             await this.onSetModeConfirmed(a.mandateId, a.to);
+          },
+        };
+      },
+      "set-limits": async (a) => {
+        const entry = this.requireMandate(a.mandateId);
+        this.currentLedger = (await stellar.latestLedger()).sequence;
+        const limits = this.changedLimits(entry, a.changes);
+        return {
+          op: entry.client!.buildSetLimitsOp(limits),
+          label: "owner set_limits()",
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            this.onLimitsChanged(entry, limits);
+            await this.refreshLiveState();
           },
         };
       },
@@ -1609,6 +1658,15 @@ export class AgentEngine {
         this.requireMandate(action.mandateId).simAdapter!.setOwnerMode(action.to);
         const tx = this.recordPaperTx(action.mandateId, `owner set_mode(${action.to})`);
         await this.onSetModeConfirmed(action.mandateId, action.to);
+        return { status: "submitted", tx, mandateId: action.mandateId };
+      }
+      case "set-limits": {
+        const entry = this.requireMandate(action.mandateId);
+        const limits = this.changedLimits(entry, action.changes);
+        entry.simAdapter!.acceptLimits(limits);
+        this.onLimitsChanged(entry, limits);
+        const tx = this.recordPaperTx(action.mandateId, "owner set_limits()");
+        this.emitState();
         return { status: "submitted", tx, mandateId: action.mandateId };
       }
       case "kill": {
@@ -1915,9 +1973,7 @@ export class AgentEngine {
     entry.mandate = { ...entry.mandate, strategy };
     entry.positions = positions;
     if (entry.client) {
-      entry.client = new MandateClient(this.stellar!, mandateId, {
-        perpMetadata: perpMetadataFromDeployment(this.deployment), strategy, loss: config.lossLimits,
-      });
+      entry.client = this.mandateClient(config);
     }
     this.emitState();
   }

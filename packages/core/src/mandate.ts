@@ -345,6 +345,10 @@ export class MandateClient {
     return this.contract.call("set_mode", scAddress(callerAddress), scU32(modeToDiscriminant(to)));
   }
 
+  buildSetLimitsOp(limits: Limits): xdr.Operation {
+    return this.contract.call("set_limits", encodeLimitsScVal(limits));
+  }
+
   buildKillOp(): xdr.Operation {
     return this.contract.call("kill");
   }
@@ -437,10 +441,7 @@ export class MandateClient {
   }
 
   async setLimits(owner: Signer, limits: Limits): Promise<TxSubmissionResult> {
-    return this.stellar.submitOperation(
-      owner,
-      this.contract.call("set_limits", encodeLimitsScVal(limits)),
-    );
+    return this.stellar.submitOperation(owner, this.buildSetLimitsOp(limits));
   }
 
   async setAgent(owner: Signer, agent: AccountId): Promise<TxSubmissionResult> {

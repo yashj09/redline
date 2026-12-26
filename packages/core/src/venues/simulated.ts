@@ -120,6 +120,12 @@ export class SimulatedVenueAdapter implements VenueAdapter {
     this.balance -= amount;
   }
 
+  /** The contract's checks on `set_limits`. The caller holds the limits. */
+  acceptLimits(limits: Limits): void {
+    if (this.currentLifecycle !== "Active") throw contractError(3);
+    if (this.currentLedger && limits.expiresAtLedger <= this.currentLedger()) throw contractError(12);
+  }
+
   kill(): void {
     if (this.currentLifecycle !== "Active") throw contractError(3);
     this.currentLifecycle = "Killed";

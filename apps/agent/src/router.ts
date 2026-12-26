@@ -25,7 +25,7 @@ import {
   type AgentEngine,
   type ForceOpenOrder,
 } from "./engine.js";
-import type { LimitsForm, OwnerAction } from "./types.js";
+import type { LimitChanges, LimitsForm, OwnerAction } from "./types.js";
 
 export class HttpError extends Error {
   readonly status: number;
@@ -132,6 +132,26 @@ function parseLimitsFormBody(raw: unknown): LimitsForm {
   };
 }
 
+const LIMIT_CHANGE_PARSERS = {
+  maxOrderNotional: parseTokenAmount,
+  maxPositionNotional: parseTokenAmount,
+  maxDailyLoss: parseTokenAmount,
+  maxLeverageBps: (raw: string | number | bigint) => parseBps(Number(raw)),
+  maxDrawdownBps: (raw: string | number | bigint) => parseBps(Number(raw)),
+  expiresInLedgers: Number,
+} satisfies { [K in keyof LimitChanges]-?: (raw: string | number | bigint) => LimitChanges[K] };
+
+function parseLimitChanges(raw: unknown): LimitChanges {
+  const given = Object.entries(raw && typeof raw === "object" ? raw : {});
+  const unknown = given.map(([key]) => key).filter((key) => !(key in LIMIT_CHANGE_PARSERS));
+  if (given.length === 0 || unknown.length > 0) {
+    throw new HttpError(400, `set-limits can change ${Object.keys(LIMIT_CHANGE_PARSERS).join(", ")}`);
+  }
+  return Object.fromEntries(
+    given.map(([key, value]) => [key, LIMIT_CHANGE_PARSERS[key as keyof LimitChanges](value)]),
+  );
+}
+
 function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
   const kind = body.kind;
   switch (kind) {
@@ -168,6 +188,15 @@ function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
         kind: "set-mode",
         mandateId: parseContractId(body.mandateId),
         to: parseModeField(body.to),
+      };
+    case "set-limits":
+      if (typeof body.mandateId !== "string") {
+        throw new HttpError(400, "set-limits requires mandateId and changes");
+      }
+      return {
+        kind: "set-limits",
+        mandateId: parseContractId(body.mandateId),
+        changes: parseLimitChanges(body.changes),
       };
     case "kill":
     case "unwind":

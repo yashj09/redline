@@ -110,11 +110,24 @@ export interface LimitsPayload {
   readonly includeRefinancer?: boolean;
 }
 
+export type LimitChangesPayload = Partial<
+  Pick<
+    LimitsPayload,
+    | "maxOrderNotional"
+    | "maxPositionNotional"
+    | "maxLeverageBps"
+    | "maxDailyLoss"
+    | "maxDrawdownBps"
+    | "expiresInLedgers"
+  >
+>;
+
 export type OwnerActionPayload =
   | { readonly kind: "deploy"; readonly strategyKind: string; readonly limits: LimitsPayload }
   | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: string }
   | { readonly kind: "withdraw"; readonly mandateId: ContractId; readonly amount: string | "all" }
   | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
+  | { readonly kind: "set-limits"; readonly mandateId: ContractId; readonly changes: LimitChangesPayload }
   | { readonly kind: "kill"; readonly mandateId: ContractId }
   | { readonly kind: "unwind"; readonly mandateId: ContractId }
   | {

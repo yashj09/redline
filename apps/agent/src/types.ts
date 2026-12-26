@@ -229,11 +229,25 @@ export interface LimitsForm {
   readonly includeRefinancer?: boolean;
 }
 
+/** Which limits the Owner can change on a running Mandate. The rest stay as they were deployed. */
+export type LimitChanges = Partial<
+  Pick<
+    LimitsForm,
+    | "maxOrderNotional"
+    | "maxPositionNotional"
+    | "maxLeverageBps"
+    | "maxDailyLoss"
+    | "maxDrawdownBps"
+    | "expiresInLedgers"
+  >
+>;
+
 export type OwnerAction =
   | { readonly kind: "deploy"; readonly limits: LimitsForm; readonly strategyKind: StrategyKind }
   | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: TokenAmount }
   | { readonly kind: "withdraw"; readonly mandateId: ContractId; readonly amount: TokenAmount | "all" }
   | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
+  | { readonly kind: "set-limits"; readonly mandateId: ContractId; readonly changes: LimitChanges }
   | { readonly kind: "kill"; readonly mandateId: ContractId }
   | { readonly kind: "unwind"; readonly mandateId: ContractId }
   | {
