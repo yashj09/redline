@@ -1,57 +1,34 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { go, useRoute } from "@/app/route";
-import { HOSTED } from "@/lib/build";
-import type { RunMode } from "@/lib/wire";
-import { openPracticeStore } from "@/practice/open-store";
-import { PracticePage } from "@/practice/practice-page";
-import type { PracticeStore } from "@/practice/store";
-import { AgentOffline } from "@/sections/agent-offline";
+import { useEffect, useState } from "react";
+import { newView } from "@/app/owner-view";
+import type { OwnerStore } from "@/app/owner-store";
+import { MarketStore } from "@/market/market-store";
+import { Terminal } from "@/terminal/terminal";
 
-const loadApp = () => import("@/app/owner-app");
-const OwnerApp = lazy(loadApp);
+const market = new MarketStore();
+market.start();
 
-type Mode = RunMode | "asking" | "offline";
+const loading = import("@/app/owner-store").then(({ OwnerStore }) => new OwnerStore());
 
-/** The hosted site is always practice. A local Agent says which mode it runs in. */
-function useRunMode(): { readonly mode: Mode; readonly retry: () => void } {
-  const [mode, setMode] = useState<Mode>(HOSTED ? "paper" : "asking");
-  useEffect(() => {
-    if (mode !== "asking") return;
-    fetch("/api/health")
-      .then((response) => response.json() as Promise<{ runMode: RunMode }>)
-      .then(({ runMode }) => setMode(runMode))
-      .catch(() => setMode("offline"));
-  }, [mode]);
-  return { mode, retry: () => setMode("asking") };
-}
-
-/** Opened by the opening page, and kept from then on, so its agent survives a visit to the app. */
-let practice: PracticeStore | null = null;
-
-const practiceIsStarting = (): boolean => {
-  const stage = practice?.getStage();
-  return stage !== undefined && stage.mandate === null && stage.trouble === null;
-};
+const EMPTY = newView();
+/** Stands in while the store's code loads. It shows an empty terminal, and passes on whatever is asked of it meanwhile. */
+const early = new Proxy({} as OwnerStore, {
+  get(_, name: keyof OwnerStore) {
+    if (name === "getView") return () => EMPTY;
+    if (name === "subscribe") return () => () => undefined;
+    return async (...given: readonly unknown[]) => {
+      const store = await loading;
+      return (store[name] as (...args: readonly unknown[]) => unknown)(...given);
+    };
+  },
+});
 
 export function App() {
-  const route = useRoute();
-  const { mode, retry } = useRunMode();
-  const opening = mode === "paper" && route === null;
-
+  const [store, setStore] = useState(early);
   useEffect(() => {
-    if (mode === "live" && route === null) go("home", { replace: true });
-  }, [mode, route]);
-
-  if (mode === "asking") return null;
-  if (mode === "offline") return <AgentOffline onRetry={retry} />;
-  if (opening) {
-    practice ??= openPracticeStore();
-    return <PracticePage store={practice} onNearApp={() => void loadApp()} />;
-  }
-  if (route === null) return null;
-  return (
-    <Suspense fallback={<div className="min-h-svh" />}>
-      <OwnerApp route={route} arriving={practiceIsStarting} />
-    </Suspense>
-  );
+    void loading.then((loaded) => {
+      setStore(loaded);
+      void loaded.begin();
+    });
+  }, []);
+  return <Terminal store={store} market={market} />;
 }

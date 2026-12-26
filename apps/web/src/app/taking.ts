@@ -1,7 +1,7 @@
-import { usd } from "../stage/money";
-import { tokenAmountToNumber } from "../lib/wire";
+import { usd } from "../lib/money";
+import { tokenAmountToNumber } from "../lib/units";
 import type { Account } from "./account";
-import { xlm } from "./loan/loan-words";
+import { xlm } from "./loan-words";
 import { cents } from "./rules";
 
 export interface Taking {

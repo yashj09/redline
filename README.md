@@ -35,12 +35,12 @@ Optional AI drafts Limits for Owner review and signature and explains Decisions.
 
 **[Try it in the browser](https://redline-stellar.vercel.app).** It needs no install, keys or wallet.
 
-1. Drag the $10.00 trade past the red line and let go. The page asks the [deployed Mandate](https://stellar.expert/explorer/testnet/contract/CCUACMP65DNFHROTFPMYMYXBML4RGYV4QPXWOQEQJUM4MQ4SYBKK456Q) on testnet whether it allows that size. The contract answers with error 7 (`OrderTooLarge`). This is a simulated call, so nothing is submitted.
-2. Click **Crash the market**. The Agent passes its loss brake, sells and locks itself. A fast fall can overshoot the brake.
-3. Click **Kill the agent**. Its Heartbeats stop, and anyone can then close the account. The money goes back to the Owner, less a small bounty.
-4. Click **Your agent** for the Owner's side. Move the line while the Agent trades, read what it did, take money out or set up your own.
+1. Press `b` or click **Break the limit**. The terminal asks the [deployed Mandate](https://stellar.expert/explorer/testnet/contract/CCUACMP65DNFHROTFPMYMYXBML4RGYV4QPXWOQEQJUM4MQ4SYBKK456Q) on testnet whether it allows a 50 USDC trade. The contract answers with error 7 (`OrderTooLarge`). This is a simulated call, so nothing is submitted. Type any other amount to try it.
+2. Press `c`, **Crash the market**. The Agent passes its loss brake, sells and locks itself. A fast fall can overshoot the brake.
+3. Press `x`, **Kill the agent**. Its Heartbeats stop, and anyone can then close the account. The money goes back to the Owner, less a small bounty.
+4. Open **Strategy** to start your own Agent and see what its Strategy would have done on recent real prices. **Journal** lists everything it did. **Contract** separates what is real from what is practice.
 
-The hosted site runs the paper Agent inside your tab, with simulated fills and a clock that runs 10 times as fast. The opening demo scripts its price. Reloading clears everything.
+`?` lists the keys and `Ctrl+K` or `Cmd+K` opens every command, including withdrawing and moving the limit. The hosted site runs the paper Agent inside your tab, with simulated fills and a clock that runs 10 times as fast. The chart starts with real XLM/USDC prices from the Stellar DEX. An amber line marks where the practice script takes over. Reloading clears everything.
 
 ### On your machine
 
@@ -50,7 +50,7 @@ Use Node.js 24 and pnpm 12.16.1 from the repository root. Paper mode fetches a l
 pnpm i && pnpm demo
 ```
 
-Open [the app](http://localhost:5173) and follow the same steps. **Practice money** in the header of the Owner's side opens the test controls: crash the price, ask for too much, stop the Heartbeats, or close the account as a stranger.
+Open [the terminal](http://localhost:5173) and follow the same steps.
 
 ### CLI
 
@@ -99,7 +99,7 @@ pnpm demo:live
 1. The Zenex script exits on an existing record unless forced. It creates and funds a missing deployer identity, creates or reuses the default report signer, then deploys the verifier and Zenex. An existing deployer must already be funded.
 2. Seeding adds the deployer's USDC trustline if needed. Temporary Friendbot accounts borrow against XLM to cover the shortfall. They retain testnet debt. The defaults target 7,500 USDC in the vault and 500 USDC for the deployer.
 3. The Adopter script deploys the shared receiver. The Mandate script uploads the WASM, creates a stopped instance named `default` and funds a missing Agent identity. The Owner identity must exist. If you change the deployer, set `OWNER_IDENTITY` accordingly. Use `INCLUDE_LENDING=1` to allow both Blend pools and Portage on this instance.
-4. The app uses the recorded WASM hash to deploy its own Mandates. **Use a demo wallet** funds a testnet account and borrows testnet USDC. The Agent generates its own key unless you set `AGENT_IDENTITY`. **Testnet** in the header opens the test controls and the contract links.
+4. The app uses the recorded WASM hash to deploy its own Mandates. The demo wallet option funds a testnet account and borrows testnet USDC. The Agent generates its own key unless you set `AGENT_IDENTITY`.
 
 ### Keep testnet entries live
 
@@ -118,7 +118,7 @@ set -a; . ./.env; set +a
 
 AI is off until you set `REDLINE_AI_PROVIDER`. An Anthropic key alone does not enable it. The [default Anthropic model](https://platform.claude.com/docs/en/models/opus-5-6/overview) requires 30-day data retention unless your organization qualifies for zero retention. Set `REDLINE_AI_MODEL` to change models.
 
-The Mandate deployment settings apply to the shell script. The web app has its own setup. One USDC equals 10,000,000 base units.
+The Mandate deployment settings apply to the shell script. The terminal has its own setup. One USDC equals 10,000,000 base units.
 
 | Name | Default | Purpose |
 | --- | --- | --- |
@@ -214,7 +214,7 @@ For each tick, the runner reads positions, computes equity and fetches the marke
 
 - [Core](packages/core/src) provides the runner, Strategies, risk rules, price sources and Venue adapters.
 - [Agent](apps/agent/src) manages signers and runners and serves HTTP and server-sent events.
-- [Web](apps/web/src) holds the opening demo and the Owner's app, which shows Decisions and sends Owner actions to the Agent.
+- [Web](apps/web/src) is the trading terminal. It shows Decisions and sends Owner actions to the Agent.
 - [CLI](apps/cli/src) runs Strategies and reads or operates Mandates from the terminal.
 - [Mandate](contracts/mandate/src) holds funds and enforces permissions and Limits.
 - [Verifier](contracts/verifier/src) verifies ed25519 signatures on the price reports used by the Zenex oracle.
@@ -228,7 +228,7 @@ The Agent API listens only on `127.0.0.1`. It accepts only loopback Hosts and, w
 
 **Testnet only. Unaudited.** Shadow is read-only. Only Trend Follower and Loan Protection have traded live on testnet. The testnet market runs [unmodified Zenex v1.0.0 contracts](#third-party).
 
-- **Prices.** We sign our own reports. The live feed mirrors XLM using the mainnet SDEX XLM/USDC order book with Coinbase XLM/USD as fallback. It is not Chainlink. The labelled Scenarios (`rally`, `crash`, `round-trip`) deliberately change prices. The opening demo uses overrides for both entry and crash. A short Hedge filled at a depressed Scenario price shows a loss when the feed returns to the higher live price.
+- **Prices.** We sign our own reports. The live feed mirrors XLM using the mainnet SDEX XLM/USDC order book with Coinbase XLM/USD as fallback. It is not Chainlink. The labelled Scenarios (`rally`, `crash`, `round-trip`) deliberately change prices. The practice market uses overrides for both entry and crash. A short Hedge filled at a depressed Scenario price shows a loss when the feed returns to the higher live price.
 - **Loan health.** Blend's testnet pools use a mock oracle that priced XLM at about $0.42 during testing. The Hedge uses our feed. Blend itself would not have liquidated the example Loan at the prices that triggered the Hedge.
 - **Simulation.** Simulated and Shadow equity omit funding and borrowing accrual. Funding Carry replay uses synthetic funding. Shadow uses Coinbase as a proxy for the Zenex mark.
 - **Lending.** Refinance runs only from V2 to V2.1. An adopted Loan can dwarf the default loss limits and trip ReduceOnly before a Hedge opens. Changing Strategy on an existing Mandate keeps its Limits.

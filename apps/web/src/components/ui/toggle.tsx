@@ -3,20 +3,21 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 const toggleVariants = cva(
-  "group/toggle inline-flex items-center justify-center gap-1 rounded-lg text-sm font-medium whitespace-nowrap transition-all hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 aria-pressed:bg-muted data-[state=on]:bg-muted dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/toggle inline-flex items-center justify-center gap-1 cursor-pointer touch-manipulation rounded-lg text-sm whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:text-faint aria-invalid:border-destructive aria-invalid:ring-destructive/20 aria-pressed:bg-muted aria-pressed:font-semibold aria-pressed:text-foreground dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
         default: "bg-transparent",
-        outline: "border border-input bg-transparent hover:bg-muted",
-        /** A see-through area over a drawing. The page places it. */
-        area: "absolute inset-y-0 z-3 cursor-pointer bg-transparent transition-none hover:bg-transparent focus-visible:-outline-offset-3 aria-pressed:bg-transparent",
+        outline: "border border-input bg-transparent hover:bg-muted aria-pressed:border-primary aria-pressed:text-primary",
+        /** One choice in a list that fills a panel. */
+        pick: "w-full flex-col items-start! gap-0.5 border-b border-l-3 border-hair border-l-transparent text-left whitespace-normal aria-pressed:border-l-primary focus-visible:-outline-offset-2",
       },
       size: {
-        area: "",
         default:
           "h-8 min-w-8 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         sm: "h-7 min-w-7 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
+        pick: "h-auto px-3.5 py-3",
+        xs: "h-5.5 px-2 text-xs",
         lg: "h-9 min-w-9 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
       },
     },

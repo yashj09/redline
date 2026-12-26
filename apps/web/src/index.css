@@ -2,74 +2,64 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* One light theme. Without this line, shadcn's `dark:` classes would follow the visitor's system. */
+/* One dark theme. `index.html` sets the class, so shadcn's `dark:` styles always apply. */
 @custom-variant dark (&:is(.dark *));
 
 @font-face {
-  font-family: "Archivo";
+  font-family: "JetBrains Mono";
   font-style: normal;
-  /* The figures are measured from this font, so text waits for it instead of swapping. */
-  font-display: block;
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
-  src: url("@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2") format("woff2");
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
 }
 
 :root {
-  --background: #f7f7f6;
-  --foreground: #0e0e0f;
-  --muted: #ececea;
-  --muted-foreground: #55565a;
-  --border: #cfcfcd;
-  --input: #0e0e0f;
-  --ring: #1f5fe0;
+  color-scheme: dark;
 
-  /* The limit and the refusal. Nothing else is red. */
-  --line: #dc1c0c;
-  /* The agent's own brake, and anything else that needs care. */
-  --brake: #a85a00;
-
-  --primary: var(--foreground);
-  --primary-foreground: var(--background);
-  --secondary: #e4e4e2;
-  --secondary-foreground: var(--foreground);
-  --accent: #e4e4e2;
-  --accent-foreground: var(--foreground);
-  --destructive: var(--brake);
-  --card: var(--background);
+  --background: #060a11;
+  --foreground: #d7e0ec;
+  --card: #0a1019;
   --card-foreground: var(--foreground);
-  --popover: var(--background);
+  --popover: #0c131e;
   --popover-foreground: var(--foreground);
+  --muted: #101825;
+  --muted-foreground: #8494a8;
+  --secondary: #101825;
+  --secondary-foreground: var(--foreground);
+  --accent: #162132;
+  --accent-foreground: var(--foreground);
+  --border: #223044;
+  --input: #223044;
+  --ring: #58a6ff;
   --radius: 0rem;
 
-  /* What the owner types into. */
-  --field: #ffffff;
+  /* Lines inside a panel, and the quietest words that are still easy to read. */
+  --hair: #162132;
+  --faint: #75859b;
+  /* An empty part of a meter. */
+  --trough: #141f2e;
 
-  --gutter: max(3rem, (100vw - 1680px) / 2);
+  /* The limit and a refusal. Nothing else is red. */
+  --line: #ff4d42;
+  --line-foreground: #140302;
+  /* The agent's own brake, scripted prices, practice money, and anything that needs care. */
+  --brake: #e3a13c;
+  --brake-foreground: #150d02;
+  /* Money made, and a rising price. A falling price is grey-blue. */
+  --gain: #43c17a;
+  --gain-foreground: #04130b;
+  --fall: #6f8299;
+  /* Panel titles, and money in the market. */
+  --title: #5cc8dc;
 
-  /* The owner's app uses three sizes of type, and only these. */
-  --headline: clamp(2.75rem, 4.2vw, 4.25rem);
-  --read: 1.25rem;
-  --note: 0.9375rem;
-}
-
-@media (max-width: 1000px) {
-  :root {
-    --gutter: 2rem;
-  }
-}
-
-@media (max-width: 760px) {
-  :root {
-    --gutter: 1.125rem;
-    --headline: clamp(1.75rem, 8.97vw, 2.1875rem);
-    --read: 1.0625rem;
-    --note: 0.875rem;
-  }
+  --primary: #58a6ff;
+  --primary-foreground: #04101f;
+  --destructive: var(--brake);
 }
 
 @theme inline {
-  --font-sans: "Archivo", Arial, sans-serif;
+  --font-sans: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --font-mono: var(--font-sans);
   --font-heading: var(--font-sans);
 
   --color-background: var(--background);
@@ -90,50 +80,42 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+
+  --color-hair: var(--hair);
+  --color-faint: var(--faint);
+  --color-trough: var(--trough);
   --color-line: var(--line);
+  --color-line-foreground: var(--line-foreground);
   --color-brake: var(--brake);
-  --color-field: var(--field);
+  --color-brake-foreground: var(--brake-foreground);
+  --color-gain: var(--gain);
+  --color-gain-foreground: var(--gain-foreground);
+  --color-fall: var(--fall);
+  --color-title: var(--title);
 
   --radius-sm: var(--radius);
   --radius-md: var(--radius);
   --radius-lg: var(--radius);
   --radius-xl: var(--radius);
   --radius-4xl: var(--radius);
-
-  --spacing-gutter: var(--gutter);
-
-  --text-headline: var(--headline);
-  --text-headline--line-height: 1;
-  --text-headline--letter-spacing: -0.045em;
-  --text-headline--font-weight: 760;
-
-  --text-read: var(--read);
-  --text-read--line-height: 1.4;
-  --text-read--letter-spacing: -0.012em;
-
-  --text-note: var(--note);
-  --text-note--line-height: 1.4;
-  --text-note--letter-spacing: 0;
 }
 
 @theme {
-  --text-display: clamp(2.75rem, 6.1vw, 7rem);
-  --text-display--line-height: 0.94;
-  --text-display--letter-spacing: -0.045em;
-  --text-display--font-weight: 760;
-
-  --text-title: clamp(1.75rem, 3.35vw, 3.375rem);
-  --text-title--line-height: 1.02;
-  --text-title--letter-spacing: -0.04em;
-  --text-title--font-weight: 740;
-
-  --text-heading: clamp(1.3125rem, 2.2vw, 2.25rem);
-  --text-heading--line-height: 1.1;
-  --text-heading--letter-spacing: -0.03em;
-  --text-heading--font-weight: 680;
-
-  --text-lede: clamp(1.0625rem, 1.35vw, 1.3125rem);
-  --text-lede--line-height: 1.42;
+  /* The terminal reads at 13 pixels. Nothing is smaller than 12. */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.5;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.55;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.5;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.4;
+  --text-xl: 1.1875rem;
+  --text-xl--line-height: 1.35;
+  --text-figure: 2.125rem;
+  --text-figure--line-height: 1.1;
+  --text-figure--letter-spacing: -0.04em;
+  --text-figure--font-weight: 800;
 }
 
 @layer base {
@@ -141,30 +123,141 @@
     @apply border-border;
   }
   html {
-    overflow-x: clip;
     -webkit-text-size-adjust: 100%;
   }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
   body {
-    @apply bg-background font-sans text-foreground antialiased;
-    font-weight: 450;
+    @apply bg-background font-sans text-sm text-foreground antialiased;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "liga" 0, "calt" 0;
     overflow-x: clip;
   }
   :focus-visible {
-    outline: 3px solid var(--ring);
-    outline-offset: 3px;
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--primary);
+    color: var(--primary-foreground);
   }
 }
 
+/* A link in running text. */
 @utility link {
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.2em;
+  color: var(--primary);
+  text-underline-offset: 0.25em;
   &:hover {
-    text-decoration-thickness: 2px;
+    text-decoration: underline;
   }
 }
 
-/* The agent's brake is always drawn as a broken line, never as a solid one like the limit. */
-@utility rule-brake {
-  background: repeating-linear-gradient(90deg, var(--brake) 0 26px, transparent 26px 40px);
+/* What the contract did not let in. */
+@utility hatch {
+  background: repeating-linear-gradient(135deg, var(--line) 0 2px, transparent 2px 6px);
+}
+
+/* A block of the meter that shows up on its turn. */
+@utility cell-runs {
+  animation: cell-runs 1ms linear both;
+}
+@keyframes cell-runs {
+  from { opacity: 0; }
+}
+
+@utility scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* The whole terminal fits a desktop screen, and a phone scrolls between its bars. */
+.terminal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100dvh;
+  min-width: 0;
+}
+
+/* ---- Dashboard ---- */
+.dashboard {
+  display: grid;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) clamp(410px, 32.5vw, 520px);
+}
+.dashboard-prices,
+.dashboard-rules,
+.dashboard-below {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+.dashboard-prices { grid-template-rows: minmax(0, 1fr) 236px; }
+.dashboard-below { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+/* The limit and the risks are as tall as what is in them. The agent gets the rest. */
+.dashboard-rules { grid-template-rows: auto auto minmax(0, 1fr); }
+.dashboard [data-area="limit"],
+.dashboard [data-area="risk"] { min-height: auto; overflow: visible; }
+
+/* A short screen keeps every number, and gives up the room around them. */
+@media (max-height: 800px) and (min-width: 768px) {
+  .dashboard-prices { grid-template-rows: minmax(0, 1fr) 176px; }
+  .dashboard header { padding-block: 5px; }
+  .dashboard [data-slot="panel-body"] { padding-block: 6px; }
+  .dashboard [data-area="limit"] .text-figure { font-size: 1.5rem; }
+  .dashboard [data-area="limit"] [data-slot="input-group"] { height: 2rem; }
+  .dashboard [data-slot="meter"] { height: 22px; margin-block: 8px 2px; }
+  .dashboard [data-slot="answer"] { height: 60px; margin-top: 5px; }
+  .dashboard [data-area="risk"] td { padding-block: 0; }
+  .dashboard [data-area="risk"] [data-slot="table"] { margin-block: 4px; }
+  .dashboard [data-area="position"] td { padding-block: 1px; }
+  .dashboard [data-spare] { display: none; }
+}
+
+@media (max-width: 1199px) and (min-width: 768px) {
+  .dashboard { grid-template-columns: minmax(0, 1fr) 372px; }
+  .dashboard-below { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+/* A phone reads from the top: the limit, the drills, the price, the agent, its trade, its log. */
+@media (max-width: 767px) {
+  .terminal {
+    height: auto;
+    min-height: 100dvh;
+    padding-bottom: calc(58px + env(safe-area-inset-bottom));
+  }
+  .dashboard {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+  }
+  .dashboard-prices,
+  .dashboard-rules,
+  .dashboard-below { display: contents; }
+  .dashboard [data-slot="answer"] { height: 84px; }
+  .dashboard [data-area="drills"] { order: 1; }
+  .dashboard [data-area="chart"] { order: 2; }
+  .dashboard [data-area="agent"] { order: 3; }
+  .dashboard [data-area="position"] { order: 4; }
+  .dashboard [data-area="risk"] { order: 5; }
+  .dashboard [data-area="log"] { order: 6; }
+}
+
+@media (max-width: 389px) {
+  .dashboard .text-figure { font-size: 1.625rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-delay: 0ms !important;
+    transition-duration: 0ms !important;
+  }
 }

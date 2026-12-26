@@ -4,37 +4,40 @@ import {
   parseConsoleState,
   parseDecisionView,
   parseExplanationEvent,
+  price18ToNumber,
+  tokenAmountToNumber,
   type ConsoleMeta,
   type ConsoleState,
   type ContractId,
   type DecisionView,
   type ExplanationEventView,
   type StrategyOption,
+  type StrategyRow,
 } from "@/lib/wire";
-import { accountsOf, type Accounts } from "./account";
+import { accountsOf } from "./account";
 import { keepAgent, lastAgent } from "./kept";
 import { append, EMPTY_LOG, explained, logOf, stoppedItself, type AgentLog } from "./agent-log";
+import { thoughtOf } from "./agent-numbers";
+import { backlog, decisionLines, ownerLine, priceLine, write, type LogLine } from "./log-lines";
+import { addEarlier, addTick, type Candle } from "../market/candles";
+import { EMPTY_FEED, type Feed, type Sample } from "./owner-view";
 
 const HISTORY_LIMIT = 500;
+const MOST_SAMPLES = 1_200;
+/** Agent seconds between two lines about what it is thinking, at each clock speed. */
+const THOUGHT_EVERY = { practice: 120, live: 60 };
 
-export interface Feed {
-  readonly state: ConsoleState | null;
-  readonly meta: ConsoleMeta | null;
-  readonly options: readonly StrategyOption[];
-  readonly accounts: Accounts;
-  /** What the current agent did. */
-  readonly log: AgentLog;
-  readonly connected: boolean;
+/** What the page has seen one agent do since it opened. */
+interface Watched {
+  readonly latest: DecisionView | null;
+  readonly lines: readonly LogLine[];
+  readonly samples: readonly Sample[];
+  readonly checkIn: number;
+  readonly thoughtAt: number;
+  readonly running: boolean;
 }
 
-export const EMPTY_FEED: Feed = {
-  state: null,
-  meta: null,
-  options: [],
-  accounts: { open: [], shown: [], current: null, owing: [], all: [] },
-  log: EMPTY_LOG,
-  connected: true,
-};
+const UNWATCHED: Watched = { latest: null, lines: [], samples: [], checkIn: 0, thoughtAt: 0, running: false };
 
 /** Keeps the Agent's state and decisions current from its event stream. */
 export class AgentFeed {
@@ -44,6 +47,8 @@ export class AgentFeed {
   private readonly logs = new Map<ContractId, AgentLog>();
   /** Decisions that arrive while an agent's older ones are still loading. */
   private readonly missed = new Map<ContractId, DecisionView[]>();
+  private readonly watched = new Map<ContractId, Watched>();
+  private scenario: string | null | undefined;
 
   constructor(private readonly onChange: (feed: Feed) => void) {
     const events = openAgentEvents();
@@ -83,7 +88,8 @@ export class AgentFeed {
   }
 
   private hear(state: ConsoleState): void {
-    this.feed = { ...this.feed, state, connected: true };
+    this.feed = { ...this.feed, state, connected: true, prices: this.priced(state) };
+    for (const row of state.strategies) this.watch(row, state);
     for (const { mandateId } of state.strategies) {
       if (!this.logs.has(mandateId) && !this.missed.has(mandateId)) void this.readLog(mandateId);
     }
@@ -101,6 +107,7 @@ export class AgentFeed {
     const log = this.logs.get(id);
     if (log) this.logs.set(id, append(log, decision));
     else this.missed.get(id)?.push(decision);
+    this.note(id, decision);
     if (id === this.feed.accounts.current?.id) this.derive();
   }
 
@@ -114,12 +121,81 @@ export class AgentFeed {
       ]);
       const seen = new Set([...acted, ...recent].map((decision) => decision.id));
       this.logs.set(id, missed.filter((decision) => !seen.has(decision.id)).reduce(append, logOf(acted, recent)));
+      this.recall(id, acted, recent);
       this.derive();
     } catch {
       // The next state asks for it again.
     } finally {
       this.missed.delete(id);
     }
+  }
+
+  private get live(): boolean {
+    return this.feed.state?.runMode === "live";
+  }
+
+  private priced({ feed, now }: ConsoleState): readonly Candle[] {
+    if (!feed) return this.feed.prices;
+    const scenario = feed.source === "scenario" ? (feed.scenario ?? "script") : null;
+    if (scenario !== (this.scenario ?? null)) {
+      const line = priceLine(now, scenario);
+      for (const [id, watched] of this.watched) this.watched.set(id, { ...watched, lines: write(watched.lines, [line]) });
+    }
+    this.scenario = scenario;
+    return addTick(this.feed.prices, { at: feed.observedAt, price: price18ToNumber(feed.price), scripted: scenario !== null });
+  }
+
+  /** Reads what changed in one agent's row: a check-in, its result, or a transaction of the owner's. */
+  private watch(row: StrategyRow, { now, txs }: ConsoleState): void {
+    const { mandateId: id, heartbeat, agentRunning, pnl, lifecycle } = row;
+    const known = this.watched.get(id);
+    const before = known ?? UNWATCHED;
+    const own = txs.filter(({ mandateId }) => mandateId === id).flatMap((tx) => ownerLine(tx) ?? []).reverse();
+    const started: LogLine[] = known && agentRunning && !before.running
+      ? [{ id: `start-${now}`, at: now, tag: "AGENT", text: "reading the XLM price every 5 s" }]
+      : [];
+    const checkedIn: LogLine[] = heartbeat.lastLedger > before.checkIn && before.checkIn > 0 && agentRunning
+      ? [{ id: `beat-${heartbeat.lastLedger}`, at: now, tag: "BEAT", text: this.live ? "check-in accepted" : "practice check-in accepted" }]
+      : [];
+    const result = tokenAmountToNumber(pnl);
+    const last = before.samples.at(-1);
+    const samples = lifecycle === "Unwound" || last?.at === now ? before.samples : thinned([...before.samples, { at: now, result }]);
+    this.watched.set(id, {
+      ...before,
+      checkIn: heartbeat.lastLedger,
+      running: agentRunning,
+      samples,
+      lines: write(before.lines, [...own, ...started, ...checkedIn]),
+    });
+  }
+
+  /** Puts a decision in the log, and now and then what the agent thinks while it does nothing. */
+  private note(id: ContractId, decision: DecisionView): void {
+    const before = this.watched.get(id) ?? UNWATCHED;
+    const row = this.feed.state?.strategies.find(({ mandateId }) => mandateId === id);
+    const limit = row ? tokenAmountToNumber(row.limits.maxPositionNotional) : null;
+    const lines = [...decisionLines(decision, { live: this.live, limit })];
+    const every = this.live ? THOUGHT_EVERY.live : THOUGHT_EVERY.practice;
+    const quiet = decision.intentKind === "hold" && row?.mode === "Normal" && decision.at - before.thoughtAt >= every;
+    if (quiet) {
+      const { word, headline } = thoughtOf(decision, row.strategyKind, row.position?.side ?? null);
+      lines.push({ id: decision.id, at: decision.at, tag: "AGENT", text: headline ? `${word.toLowerCase()}, ${headline}` : word.toLowerCase() });
+    }
+    this.watched.set(id, {
+      ...before,
+      latest: decision,
+      lines: write(before.lines, lines),
+      thoughtAt: lines.length > 0 ? decision.at : before.thoughtAt,
+    });
+  }
+
+  /** What an agent did before this page was open. */
+  private recall(id: ContractId, acted: readonly DecisionView[], recent: readonly DecisionView[]): void {
+    const before = this.watched.get(id) ?? UNWATCHED;
+    const old = backlog([...acted].reverse(), this.feed.state?.txs ?? [], id, this.live);
+    this.watched.set(id, { ...before, latest: before.latest ?? recent[0] ?? null, lines: write(old, before.lines) });
+    const ticks = [...recent].reverse().map(({ at, price, source }) => ({ at, price: price18ToNumber(price), scripted: source === "scenario" }));
+    this.feed = { ...this.feed, prices: addEarlier(this.feed.prices, ticks) };
   }
 
   private derive(): void {
@@ -135,11 +211,19 @@ export class AgentFeed {
       this.chosen = accounts.current.id;
       keepAgent(this.chosen);
     }
-    this.set({ accounts, log: (accounts.current && this.logs.get(accounts.current.id)) ?? EMPTY_LOG });
+    const { latest, lines, samples } = (accounts.current && this.watched.get(accounts.current.id)) ?? UNWATCHED;
+    this.set({ accounts, latest, lines, samples, log: (accounts.current && this.logs.get(accounts.current.id)) ?? EMPTY_LOG });
   }
 
   private set(change: Partial<Feed>): void {
     this.feed = { ...this.feed, ...change };
     this.onChange(this.feed);
   }
+}
+
+/** Keeps a long run drawable: once there are too many, the older half keeps every second one. */
+function thinned(samples: readonly Sample[]): readonly Sample[] {
+  if (samples.length <= MOST_SAMPLES) return samples;
+  const half = samples.length >> 1;
+  return samples.filter((_, i) => i >= half || i % 2 === 0);
 }

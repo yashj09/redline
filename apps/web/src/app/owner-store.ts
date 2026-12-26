@@ -10,86 +10,49 @@ import {
   setScenarioApi,
   setStrategyApi,
   startAgentApi,
+  startDemoApi,
   stopAgentApi,
   submitOwnerAction,
   unwindAsStrangerApi,
   type OwnerActionPayload,
 } from "@/lib/api";
-import { tokenAmountToNumber, type ContractId, type StrategyRow, type TxRecord } from "@/lib/wire";
+import { tokenAmountToNumber } from "@/lib/units";
+import type { ContractId, StrategyRow, TxRecord } from "@/lib/wire";
+import type { ContractAnswer } from "@/lib/contract-check";
 import type { Account } from "./account";
-import { AgentFeed, EMPTY_FEED, type Feed } from "./agent-feed";
+import { ASKED_LIMIT, NO_ASK } from "./ask";
+import { AgentFeed } from "./agent-feed";
 import { MoneyStillInside, plainError } from "./errors";
 import { cents, changesBetween, ledgersIn, limitsOf, NEW_DRAFT, rulesOf, toTokens, type Draft, type Rules } from "./rules";
-import { keepDraft, lastDraft } from "./kept";
-import { newRun, nextStep, type SetupRun, type SetupStep } from "./setup-run";
+import { keepDraft } from "./kept";
+import { newView, type Edit, type OwnerView, type Payout, type Task } from "./owner-view";
+import { newRun, nextStep, type SetupStep } from "./setup-run";
 import { cashIn, offer } from "./taking";
 
 const LOCK_POLL_MS = 1_000;
 
-/** Money that has left an account. */
-export interface Payout {
-  readonly id: ContractId;
-  readonly amount: number;
-  readonly by: "owner" | "passer-by";
-  readonly fee: number;
-  readonly sold: boolean;
-  /** Dollars that stay with the agent. */
-  readonly left: number;
-  /** The account is closed for good. */
-  readonly closed: boolean;
-  /** What closing did to the account's loan. Null when it had none. */
-  readonly loan: "repaid" | "open" | null;
-  readonly tx: TxRecord;
-}
+type AskContract = (notional: bigint) => Promise<ContractAnswer>;
 
-/** Rules being changed, and the agent they belong to. */
-export interface Edit {
-  readonly id: ContractId;
-  readonly rules: Rules;
-}
-
-export type Task =
-  | "connect-demo" | "connect-wallet"
-  | "setup" | "save" | "again" | "stop" | "add" | "take"
-  | "crash" | "rally" | "live-price" | "too-much" | "silence" | "passer-by"
-  | "explain"
-  | "recall" | "open-loan" | "close-loan" | "adopt-loan" | "refinance";
-
-export interface OwnerView extends Feed {
-  /** The page could not read the Agent at all. */
-  readonly offline: string | null;
-  readonly busy: Task | null;
-  /** What a slow task is waiting for. */
-  readonly waiting: string | null;
-  /** Stays on screen until the owner acts again. */
-  readonly failure: { readonly task: Task; readonly text: string } | null;
-  readonly draft: Draft;
-  /** Null until the owner touches a rule. */
-  readonly edit: Edit | null;
-  readonly setup: SetupRun | null;
-  readonly payout: Payout | null;
-  readonly loanTx: TxRecord | null;
-}
+/** Loaded on the first question, because the Stellar SDK is large. */
+const askTestnet: AskContract = async (notional) => {
+  try {
+    const { askContract } = await import("@/lib/contract-check");
+    return await askContract(notional);
+  } catch {
+    return { kind: "unavailable", reason: "This page could not load the contract check" };
+  }
+};
 
 /** Everything the owner can do, one thing at a time. */
 export class OwnerStore {
-  private view: OwnerView = {
-    ...EMPTY_FEED,
-    offline: null,
-    busy: null,
-    waiting: null,
-    failure: null,
-    draft: lastDraft(),
-    edit: null,
-    setup: null,
-    payout: null,
-    loanTx: null,
-  };
+  private view: OwnerView = newView();
   private readonly listeners = new Set<() => void>();
+  private loading: Promise<void>;
+  private questions = 0;
   private readonly feed = new AgentFeed((feed) => this.set(feed));
 
-  constructor() {
-    void this.load();
+  constructor(private readonly askContract: AskContract = askTestnet) {
+    this.loading = this.load();
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -102,6 +65,40 @@ export class OwnerStore {
   load = async (): Promise<void> => {
     this.set({ offline: null });
     await this.feed.load().catch((error: unknown) => this.set({ offline: this.explain(error) }));
+  };
+
+  /** Practice has an agent at work from the first second. One that is already there is left alone. */
+  begin = async (): Promise<void> => {
+    if (this.view.offline) this.loading = this.load();
+    await this.loading;
+    const { state } = this.view;
+    if (state?.runMode === "paper" && state.strategies.length === 0) await this.startDemo();
+  };
+
+  /** Replaces the last practice agent with a new one, unless the owner has made it their own. */
+  startDemo = () =>
+    this.run("demo", async () => {
+      const { mandate } = await startDemoApi();
+      this.set({ demo: mandate, payout: null, crashedOnce: false });
+      await this.feed.refresh();
+      this.choose(mandate);
+    });
+
+  /** Asks the deployed contract on testnet whether one trade of this size is inside its limit. */
+  ask = async (amount: number): Promise<void> => {
+    if (this.view.ask.kind === "asking") return;
+    this.questions += 1;
+    const id = this.questions;
+    this.set({ ask: { kind: "asking", id, amount, since: Date.now() } });
+    const answer = await this.askContract(toTokens(amount));
+    const at = this.view.state?.now ?? Math.floor(Date.now() / 1_000);
+    this.set({ asked: [...this.view.asked, { id, at, amount, limit: ASKED_LIMIT, answer }] });
+    // A drill that started meanwhile has the page now. The answer is still in the log.
+    if (this.isAsking(id)) this.set({ ask: { kind: "answered", id, amount, answer } });
+  };
+
+  dropAsk = (): void => {
+    if (this.view.ask.kind !== "none") this.set({ ask: NO_ASK });
   };
 
   choose = (id: ContractId | null): void => {
@@ -171,6 +168,7 @@ export class OwnerStore {
 
   save = (mandateId: ContractId, rules: Rules) =>
     this.run("save", async () => {
+      this.dropAsk();
       await this.feed.refresh();
       const account = this.accountOf(mandateId);
       const { row, status, needsYou, worth } = account;
@@ -214,7 +212,13 @@ export class OwnerStore {
       this.set({ payout: { id, amount, by: "owner", fee: 0, sold: inMarket > 0, ...(await this.closed(current)), tx } });
     });
 
-  crash = () => this.run("crash", () => setScenarioApi("crash"));
+  crash = () => {
+    this.dropAsk();
+    return this.run("crash", async () => {
+      await setScenarioApi("crash");
+      this.set({ crashedOnce: true });
+    });
+  };
   rally = () => this.run("rally", () => setScenarioApi("rally"));
   livePrice = () => this.run("live-price", () => setScenarioApi(null));
 
@@ -222,12 +226,14 @@ export class OwnerStore {
   askForTooMuch = (amount: number) =>
     this.run("too-much", () => forceOpenApi(this.current.id, toTokens(amount)));
 
-  silence = () =>
-    this.run("silence", async () => {
+  silence = () => {
+    this.dropAsk();
+    return this.run("silence", async () => {
       const { id } = this.current;
       await setHeartbeatApi(false, id);
       await stopAgentApi(id);
     });
+  };
 
   closeAsPasserBy = () =>
     this.run("passer-by", async () => {
@@ -256,6 +262,11 @@ export class OwnerStore {
 
   private loan(task: Task, action: OwnerActionPayload): Promise<boolean> {
     return this.run(task, async () => this.set({ loanTx: await this.asOwner(action) }));
+  }
+
+  private isAsking(id: number): boolean {
+    const { ask } = this.view;
+    return ask.kind === "asking" && ask.id === id;
   }
 
   private get live(): boolean {

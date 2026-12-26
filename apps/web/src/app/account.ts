@@ -1,6 +1,6 @@
-import { tokenAmountToNumber, type ConsoleState, type ContractId, type StrategyRow } from "../lib/wire";
-import { cents } from "./rules";
-import { GUARD } from "./strategy-words";
+import { tokenAmountToNumber } from "../lib/units";
+import type { ConsoleState, ContractId, StrategyRow } from "../lib/wire";
+import { cents, GUARD } from "./rules";
 
 const LEDGER_SECONDS = 5;
 const DAY = 86_400;
@@ -34,7 +34,7 @@ export interface Account {
   readonly result: number;
   readonly limit: number;
   readonly inMarket: number;
-  /** Below zero after the owner moves the line under an open trade. */
+  /** Below zero after the owner moves the limit under an open trade. */
   readonly room: number;
   readonly free: number;
   readonly lent: number;
@@ -110,14 +110,9 @@ export function accountOf(row: StrategyRow, stoppedByAgent = false, nth = 1): Ac
   };
 }
 
-/** Home draws at most this many agents side by side. */
-export const MOST_ON_HOME = 3;
-
 export interface Accounts {
   /** Every agent whose contract is still open, in the order they were made. */
   readonly open: readonly Account[];
-  /** The ones Home draws. The chosen one is always among them. */
-  readonly shown: readonly Account[];
   readonly current: Account | null;
   /** Closed, but with a loan the owner still has to repay. */
   readonly owing: readonly Account[];
@@ -143,8 +138,5 @@ export function accountsOf(
     .reduce<Account | null>((last, account) =>
       last && last.row.heartbeat.lastLedger > account.row.heartbeat.lastLedger ? last : account, null);
   const current = all.find(({ id }) => id === chosen) ?? busiest[0] ?? owing[0] ?? lastClosed;
-
-  const first = busiest.filter(({ id }) => id === current?.id);
-  const drawn = [...new Set([...first, ...busiest])].slice(0, MOST_ON_HOME);
-  return { open, shown: open.filter((account) => drawn.includes(account)), current, owing, all };
+  return { open, current, owing, all };
 }

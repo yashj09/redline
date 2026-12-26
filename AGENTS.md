@@ -13,7 +13,7 @@ Use Node 24 and pnpm 12.16.1 from the repository root.
 - `packages/core` holds prices, Strategies, risk checks, adapters and the runner. Keep replay deterministic.
 - `apps/agent` serves the loopback API. `apps/web` and `apps/cli` are the web app and command line.
 - `contracts/mandate` enforces authority. `contracts/verifier` checks report signatures. `contracts/adopter` moves wallet Loans. `contracts/portage` refinances Loans between Blend pools. `contracts/blend` provides lending code for Mandate and Adopter.
-- In `apps/web/src`, `practice`, `stage` and `sections` make the opening demo and `app` is the Owner's app. Red means the limit or a refusal and nothing else. The loss brake is amber, because the Agent enforces it and can overshoot.
+- In `apps/web/src`, `app` holds the Owner's state and wording, `market` the candles and past-price runs, `terminal` the frame, keys and drills, `tabs` the four screens and `windows` the dialogs. Red means the limit or a refusal and nothing else, so falling candles are grey-blue. Amber means the Agent's own brake, a scripted price or practice.
 - `apps/web/src/hosted` runs the paper Agent in the browser for the [hosted site](https://redline-stellar.vercel.app). `pnpm build:hosted` builds it. It must never contain keys or send transactions.
 - `scripts` contains deployment and maintenance tools. [The testnet record](deployments/testnet.json) contains public deployment data.
 

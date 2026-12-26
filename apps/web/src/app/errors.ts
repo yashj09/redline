@@ -1,4 +1,4 @@
-import { usd } from "../stage/money";
+import { usd } from "../lib/money";
 
 interface Situation {
   readonly live: boolean;

@@ -1,10 +1,9 @@
-import { stringifyWithBigInt } from "@redline/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startPractice, type Practice } from "../../../agent/src/practice.test-utils.js";
-import { handleApiRequest } from "../../../agent/src/router.js";
-import { accountCaption, homeTitle, nameOf } from "./account-words";
+import { nameOf, waitsForOwner } from "./account-words";
 import { OwnerStore } from "./owner-store";
 import { NEW_DRAFT, rulesOf } from "./rules";
+import { connect } from "./store.test-utils";
 
 const transport = vi.hoisted(() => ({
   agentFetch: vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(),
@@ -14,39 +13,11 @@ vi.mock("@/lib/transport", () => transport);
 
 let practice: Practice;
 let store: OwnerStore;
-/** Owner actions the Agent received, by kind. */
-let sent: string[];
-/** The next request of this kind, or to this path, fails. */
-let break_: { readonly kind: string; readonly when: "before" | "after"; readonly error: string } | null;
+let page: ReturnType<typeof connect>;
 
 beforeEach(async () => {
   practice = await startPractice();
-  sent = [];
-  break_ = null;
-  const kept = new Map<string, string>();
-  vi.stubGlobal("sessionStorage", {
-    getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value),
-  });
-  transport.agentFetch.mockImplementation(async (path, init) => {
-    const url = new URL(path, "http://agent.invalid");
-    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-    const kind = String(body.kind ?? "");
-    if (kind) sent.push(kind);
-    const fault = break_?.kind === (kind || url.pathname) ? break_ : null;
-    if (fault) break_ = null;
-    if (fault?.when === "before") return Response.json({ error: fault.error }, { status: 409 });
-    const { status, body: reply } = await handleApiRequest(practice.engine, {
-      method: init?.method ?? "GET", path: url.pathname, query: url.searchParams, readBody: async () => body,
-    });
-    if (fault) throw new TypeError(fault.error);
-    return new Response(stringifyWithBigInt(reply), { status });
-  });
-  transport.openAgentEvents.mockImplementation(() => {
-    const events = new EventTarget();
-    practice.engine.subscribe(({ event, data }) =>
-      events.dispatchEvent(new MessageEvent(event, { data: stringifyWithBigInt(data) })));
-    return events;
-  });
+  page = connect(transport, practice);
   store = new OwnerStore();
   await practice.pass(1);
   await store.connectDemo();
@@ -72,7 +43,7 @@ describe("setting up", () => {
   it("goes from nothing to a running agent with the rules the owner drew", async () => {
     store.setDraft({ limit: 15, deposit: 12.5, brake: 1 });
     await trading();
-    expect(sent).toEqual(["deploy", "deposit", "set-mode"]);
+    expect(page.sent).toEqual(["deploy", "deposit", "set-mode"]);
     expect(current()).toMatchObject({ status: "trading", limit: 15, brake: 1, room: 5 });
     expect(view()).toMatchObject({ setup: null, failure: null, busy: null });
   });
@@ -82,7 +53,7 @@ describe("setting up", () => {
     ["deposit", "deposit", "before"], ["deposit", "deposit", "after"],
     ["allow", "set-mode", "before"], ["allow", "set-mode", "after"],
   ] as const)("carries on after the %s step (%s) fails %s it landed, without doing anything twice", async (step, kind, when) => {
-    break_ = { kind, when, error: "Failed to fetch" };
+    page.fault = { kind, when, error: "Failed to fetch" };
     expect(await store.startSetup()).toBe(false);
     expect(view().setup).toMatchObject({ step, failure: expect.stringMatching(/try again/i) });
 
@@ -136,8 +107,7 @@ describe("running it", () => {
   it("moves the line under an open trade: the trade stays, and there is no room", async () => {
     expect(await store.save(current().id, { ...rulesOf(current()), limit: 5 })).toBe(true);
     expect(current()).toMatchObject({ limit: 5, inMarket: 10, room: -5, status: "trading" });
-    expect(accountCaption(current())).toBe("$10.00 in the market, over your new line. It can only sell.");
-    expect(sent.at(-1)).toBe("set-limits");
+    expect(page.sent.at(-1)).toBe("set-limits");
   });
 
   it("will not change how it trades while a trade is open, and leaves the agent and its rules as they were", async () => {
@@ -149,7 +119,7 @@ describe("running it", () => {
   it("starts the agent again when changing how it trades fails after it was stopped", async () => {
     await store.crash();
     await until(() => current().status === "locked");
-    break_ = { kind: "/api/agent/strategy", when: "before", error: "Changing strategy requires no open positions" };
+    page.fault = { kind: "/api/agent/strategy", when: "before", error: "Changing strategy requires no open positions" };
     expect(await store.save(current().id, { ...rulesOf(current()), strategy: "breakout" })).toBe(false);
     expect(current().row).toMatchObject({ strategyKind: "trend", agentRunning: true });
   });
@@ -167,7 +137,7 @@ describe("running it", () => {
   it("is stopped, not locked, when the owner does it, and keeps the trade", async () => {
     await store.stop();
     expect(current()).toMatchObject({ status: "stopped", needsYou: false, inMarket: 10 });
-    expect(homeTitle(view().accounts)[0]).toBe("Stopped.");
+    expect(waitsForOwner(current())).toBe(true);
   });
 
   it("goes quiet, can be closed by a passer-by, and shows what really came back", async () => {
@@ -211,8 +181,8 @@ describe("taking money out", () => {
     expect(finished).toBe(true);
     expect(view().payout!.amount).toBeCloseTo(Number(practice.ownerBalance() - before) / 1e7, 2);
     expect(view().payout).toMatchObject({ sold: true, left: 0, by: "owner" });
-    expect(sent.filter((kind) => kind === "kill")).toHaveLength(1);
-    expect(homeTitle(view().accounts)).toEqual(["Your agent is closed."]);
+    expect(page.sent.filter((kind) => kind === "kill")).toHaveLength(1);
+    expect(view().accounts).toMatchObject({ open: [], current: { status: "closed" } });
   });
 });
 
@@ -223,19 +193,19 @@ describe("closing it in two signatures", () => {
   });
 
   it("says the agent is stopped for good when only the first one is given, and finishes later", async () => {
-    break_ = { kind: "unwind", when: "before", error: "The user rejected this request." };
+    page.fault = { kind: "unwind", when: "before", error: "The user rejected this request." };
     expect(await store.takeAll()).toBe(false);
     expect(view().failure!.text).toMatch(/stopped for good.*still in the account.*didn\u2019t approve/);
     expect(view().failure!.text).not.toMatch(/nothing was sent/);
     expect(current()).toMatchObject({ status: "ended", needsYou: true });
 
     expect(await store.takeAll()).toBe(true);
-    expect(sent.filter((kind) => kind === "kill")).toHaveLength(1);
+    expect(page.sent.filter((kind) => kind === "kill")).toHaveLength(1);
     expect(view().payout).toMatchObject({ closed: true, sold: true });
   });
 
   it("says nothing was sent when the first one is refused", async () => {
-    break_ = { kind: "kill", when: "before", error: "The user rejected this request." };
+    page.fault = { kind: "kill", when: "before", error: "The user rejected this request." };
     expect(await store.takeAll()).toBe(false);
     expect(view().failure!.text).toMatch(/nothing was sent/);
     expect(current().status).toBe("trading");
@@ -327,11 +297,11 @@ describe("with two agents that follow the trend", () => {
     expect(current().status).toBe("closed");
   };
 
-  it("counts what the other one holds when the one it shows closes, and shows that one on Home", async () => {
+  it("counts what the other one holds when the one it shows closes, and shows that one next", async () => {
     const [first, second] = view().accounts.open;
     expect(current().id).toBe(second!.id);
     await close();
-    expect(homeTitle(view().accounts)).toEqual([expect.stringMatching(/^You have \$(19|20)\.\d\d\.$/), "Nothing needs you."]);
+    expect(view().accounts.open.map(({ id, worth }) => [id, Math.round(worth)])).toEqual([[first!.id, 20]]);
     store.showOpen();
     expect(current().id).toBe(first!.id);
   });
@@ -341,35 +311,34 @@ describe("with two agents that follow the trend", () => {
     store.showOpen();
     await close();
     store.showOpen();
-    expect(homeTitle(view().accounts)).toEqual(["Your agent is closed."]);
+    expect(current().status).toBe("closed");
   });
 
   it("tells them apart by name, and keeps the names when one closes", async () => {
     const names = () => view().accounts.all.map((account) => nameOf(account, view().options));
-    expect(names()).toEqual(["Follow the trend", "Follow the trend 2"]);
+    expect(names()).toEqual(["Trend Follower", "Trend Follower 2"]);
     store.choose(view().accounts.open[0]!.id);
     await close();
-    expect(names()).toEqual(["Follow the trend", "Follow the trend 2"]);
+    expect(names()).toEqual(["Trend Follower", "Trend Follower 2"]);
   });
 
   it("says a stopped one that still holds a trade needs the owner", async () => {
     await until(() => current().inMarket > 0);
     await store.stop();
-    expect(homeTitle(view().accounts)[1]).toBe("One needs you.");
+    expect(view().accounts.open.map(waitsForOwner)).toEqual([false, true]);
   });
 });
 
-it("draws three agents, picks the chosen one, and adds up what they are worth", async () => {
+it("keeps three agents apart, and says which one needs its owner", async () => {
   for (const deposit of [20, 15, 10]) {
     store.setDraft({ deposit, strategy: deposit === 15 ? "carry" : "trend" });
     expect(await store.startSetup()).toBe(true);
   }
-  const { shown } = view().accounts;
-  expect(shown.map(({ worth }) => Math.round(worth))).toEqual([20, 15, 10]);
-  expect(homeTitle(view().accounts)).toEqual([expect.stringMatching(/^You have \$4[45]\.\d\d\.$/), "Nothing needs you."]);
-  store.choose(shown[1]!.id);
+  const { open } = view().accounts;
+  expect(open.map(({ worth }) => Math.round(worth))).toEqual([20, 15, 10]);
+  store.choose(open[1]!.id);
   expect(current().row.strategyKind).toBe("carry");
-  store.choose(shown[0]!.id);
+  store.choose(open[0]!.id);
   await store.silence();
-  expect(homeTitle(view().accounts)[1]).toBe("One needs you.");
+  expect(view().accounts.open.map(waitsForOwner)).toEqual([true, false, false]);
 });

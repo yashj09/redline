@@ -1,41 +1,26 @@
 import { useEffect, useState } from "react";
 
-const ROUTES = [
-  "home",
-  "setup",
-  "setup/how",
-  "setup/money",
-  "setup/review",
-  "setup/start",
-  "change",
-  "change/how",
-  "change/review",
-  "add",
-  "history",
-  "attention",
-  "withdraw",
-  "withdraw/done",
-  "loan",
-] as const;
+export const TABS = ["dashboard", "strategy", "journal", "contract"] as const;
+export type Tab = (typeof TABS)[number];
 
-export type Route = (typeof ROUTES)[number];
+/** Links from before the site had tabs. */
+const OLD: Readonly<Record<string, Tab>> = { setup: "strategy", change: "strategy", history: "journal", proof: "contract", loan: "contract" };
 
-/** Null for the opening page, and for places on it like `#proof`. */
-export function routeOf(hash: string): Route | null {
-  return ROUTES.find((route) => hash === `#${route}`) ?? null;
+export function tabOf(hash: string): Tab {
+  const name = hash.replace(/^#/, "").split("/")[0] ?? "";
+  return TABS.find((tab) => tab === name) ?? OLD[name] ?? "dashboard";
 }
 
-export function go(route: Route, { replace = false } = {}): void {
-  if (replace) location.replace(`#${route}`);
-  else location.hash = route;
+export function go(tab: Tab): void {
+  if (tabOf(location.hash) !== tab) location.hash = tab;
 }
 
-export function useRoute(): Route | null {
-  const [route, setRoute] = useState(() => routeOf(location.hash));
+export function useTab(): Tab {
+  const [tab, setTab] = useState(() => tabOf(location.hash));
   useEffect(() => {
-    const follow = () => setRoute(routeOf(location.hash));
+    const follow = () => setTab(tabOf(location.hash));
     addEventListener("hashchange", follow);
     return () => removeEventListener("hashchange", follow);
   }, []);
-  return route;
+  return tab;
 }

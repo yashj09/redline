@@ -1,28 +1,14 @@
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
-const emptyVariants = cva("flex min-w-0 flex-col", {
-  variants: {
-    variant: {
-      default: "w-full flex-1 items-center justify-center gap-4 rounded-xl border-dashed p-6 text-center text-balance",
-      /** On the floor of a field, where the money would stand. */
-      floor: "absolute bottom-3.5 *:data-[slot=empty-header]:items-start **:data-[slot=empty-title]:text-[length:inherit] **:data-[slot=empty-title]:leading-[1.2] **:data-[slot=empty-title]:font-semibold **:data-[slot=empty-title]:tracking-[inherit]",
-    },
-  },
-  defaultVariants: {
-    variant: "default",
-  },
-})
-
-function Empty({
-  className,
-  variant = "default",
-  ...props
-}: React.ComponentProps<"div"> & VariantProps<typeof emptyVariants>) {
+function Empty({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="empty"
-      className={cn(emptyVariants({ variant }), className)}
+      className={cn(
+        "flex w-full min-w-0 flex-1 flex-col items-start justify-center gap-3 text-left",
+        className
+      )}
       {...props}
     />
   )
@@ -32,7 +18,7 @@ function EmptyHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="empty-header"
-      className={cn("flex max-w-sm flex-col items-center gap-2", className)}
+      className={cn("flex max-w-md flex-col items-start gap-1", className)}
       {...props}
     />
   )
@@ -73,7 +59,7 @@ function EmptyTitle({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="empty-title"
       className={cn(
-        "font-heading text-sm font-medium tracking-tight",
+        "text-sm font-semibold",
         className
       )}
       {...props}
@@ -99,7 +85,7 @@ function EmptyContent({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="empty-content"
       className={cn(
-        "flex w-full max-w-sm min-w-0 flex-col items-center gap-2.5 text-sm text-balance",
+        "flex w-full max-w-md min-w-0 flex-wrap items-center gap-2.5 text-sm",
         className
       )}
       {...props}

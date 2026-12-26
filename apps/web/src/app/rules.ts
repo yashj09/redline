@@ -1,8 +1,11 @@
 import type { LimitChangesPayload, LimitsPayload } from "../lib/api";
-import { shortUsd, usd } from "../stage/money";
-import { parseTokenAmount, tokenAmountToNumber, type DraftResponseView, type TokenAmount } from "../lib/wire";
+import { shortUsd, usd } from "../lib/money";
+import { tokenAmountToNumber } from "../lib/units";
+import type { DraftResponseView, TokenAmount } from "../lib/wire";
 import type { Account } from "./account";
-import { GUARD } from "./strategy-words";
+
+/** The strategy that guards a loan. It does nothing without one. */
+export const GUARD = "hedge";
 
 const LEDGER_SECONDS = 5;
 const LEDGERS_PER_DAY = 17_280;
@@ -13,7 +16,6 @@ const BPS = 10_000;
 export const TRADE_SIZE = 10;
 /** Below this a strategy cannot pay for a trade: 3 dollars behind it and three order fees. */
 export const LEAST_TO_TRADE = 3.03;
-export const HIGHEST_DRAWN_LIMIT = 100;
 
 /** What the owner decides, in dollars. */
 export interface Rules {
@@ -53,7 +55,7 @@ export const GUARD_DRAFT: Draft = { ...NEW_DRAFT, strategy: GUARD, limit: 100, b
 export const cents = (amount: number): number => Math.round(amount * 100) / 100;
 
 export const toTokens = (dollars: number): TokenAmount =>
-  parseTokenAmount(BigInt(Math.round(dollars * 100)) * 100_000n);
+  (BigInt(Math.round(dollars * 100)) * 100_000n) as TokenAmount;
 
 /** Takes the separators out of "1,000,000", and leaves "1,5" as it is. */
 const ungrouped = (text: string): string => (/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(text) ? text.replaceAll(",", "") : text);

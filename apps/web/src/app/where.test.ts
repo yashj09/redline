@@ -1,8 +1,7 @@
 import { expect, it } from "vitest";
 import type { ConsoleState } from "../lib/wire";
 import { accountsOf, type Account } from "./account";
-import { homeTitle } from "./account-words";
-import { elsewhere } from "./where";
+import { whyNot, type OwnerAction } from "./where";
 
 const usdc = (dollars: number) => BigInt(Math.round(dollars * 1e7));
 const row = (mandateId: string, lifecycle: string, loan: object | null = null) => ({
@@ -20,29 +19,37 @@ const LOAN = { debt: usdc(25), collateralAmount: 8_000_000_000n, collateralDelta
 const accounts = (...rows: ReturnType<typeof row>[]) => accountsOf({ strategies: rows } as unknown as ConsoleState, null);
 const at = (current: Account | null, over: { live?: boolean; closing?: boolean } = {}) => ({ current, live: true, closing: false, ...over });
 
-it("keeps the loan of a closed account within reach until it is repaid", () => {
+const open = (current: Account | null, over: { live?: boolean; closing?: boolean } = {}) =>
+  (["withdraw", "limit", "add", "stop", "rules", "loan"] as OwnerAction[]).filter((action) => whyNot(action, at(current, over)) === null);
+
+it("keeps the loan of a closed account within reach until it is repaid, and nothing else", () => {
   const { current, owing } = accounts(row("A", "Unwound", LOAN));
   expect(owing.map(({ id }) => id)).toEqual(["A"]);
-  expect(elsewhere("loan", at(current))).toBeNull();
-  expect(["change", "add", "attention", "withdraw"].map((route) => elsewhere(route as "change", at(current))))
-    .toEqual(["home", "home", "home", "home"]);
-
+  expect(open(current)).toEqual(["loan"]);
   const repaid = accounts(row("A", "Unwound"));
   expect(repaid.owing).toEqual([]);
-  expect(elsewhere("loan", at(repaid.current))).toBe("home");
+  expect(open(repaid.current)).toEqual([]);
 });
 
-it("says on Home that the loan is still open, ahead of any other closed agent", () => {
+it("says that the loan is still open, ahead of any other closed agent", () => {
   const all = accounts(row("A", "Unwound", LOAN), row("B", "Unwound"));
   expect(all.current!.id).toBe("A");
-  expect(homeTitle(all)).toEqual(["Your agent is closed.", "Its loan is still open."]);
   expect(accounts(row("A", "Unwound", LOAN), row("C", "Active"))).toMatchObject({ current: { id: "C" }, owing: [{ id: "A" }] });
 });
 
-it("sends the rest where they can do something", () => {
+it("offers an open agent everything, but a loan only with real pools", () => {
   const { current } = accounts(row("C", "Active"));
-  expect(elsewhere("home", at(null))).toBe("setup");
-  expect(elsewhere("setup", at(null))).toBeNull();
-  expect(elsewhere("loan", at(current, { live: false }))).toBe("home");
-  expect(elsewhere("withdraw", at(accounts(row("A", "Unwound")).current, { closing: true }))).toBeNull();
+  expect(open(current)).toEqual(["withdraw", "limit", "add", "stop", "rules", "loan"]);
+  expect(open(current, { live: false })).toEqual(["withdraw", "limit", "add", "stop", "rules"]);
+  expect(open(null)).toEqual([]);
+});
+
+it("leaves an account that is closing only its last step", () => {
+  const { current } = accounts(row("C", "Killed"));
+  expect(open(current, { live: false })).toEqual(["withdraw"]);
+  expect(whyNot("add", at(current))).toMatch(/closing/);
+});
+
+it("keeps the withdrawal open while the money leaves", () => {
+  expect(open(accounts(row("A", "Unwound")).current, { closing: true })).toEqual(["withdraw"]);
 });
