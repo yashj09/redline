@@ -33,6 +33,10 @@ Optional AI drafts Limits for Owner review and signature and explains Decisions.
 
 ## How to run
 
+**[Try it in the browser](https://redline-stellar.vercel.app).** The hosted console runs the same paper Agent inside your tab, with live prices and simulated fills. It needs no install, keys or server, and reloading clears it. Steps 1 to 5 below work there too.
+
+### On your machine
+
 Use Node.js 24 and pnpm 12.16.1 from the repository root. Paper mode fetches a live XLM price over the network and simulates fills. It requires no keys or Rust.
 
 ```sh

@@ -13,6 +13,7 @@ Use Node 24 and pnpm 12.16.1 from the repository root.
 - `packages/core` holds prices, Strategies, risk checks, adapters and the runner. Keep replay deterministic.
 - `apps/agent` serves the loopback API. `apps/web` and `apps/cli` are the console and command line.
 - `contracts/mandate` enforces authority. `contracts/verifier` checks report signatures. `contracts/adopter` moves wallet Loans. `contracts/portage` refinances Loans between Blend pools. `contracts/blend` provides lending code for Mandate and Adopter.
+- `apps/web/src/hosted` runs the paper Agent in the browser for the [hosted console](https://redline-stellar.vercel.app). `pnpm build:hosted` builds it. It must never contain keys or send transactions.
 - `scripts` contains deployment and maintenance tools. [The testnet record](deployments/testnet.json) contains public deployment data.
 
 Send transactions only to testnet. Keep keys in the Stellar CLI keystore or ignored local files. Never commit secrets, Zenex source or release binaries. Keep AI outside trade decisions.
