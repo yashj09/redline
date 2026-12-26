@@ -4,9 +4,6 @@ export interface AgentEvents extends EventTarget {
   close(): void;
 }
 
-/** True only in the hosted build, which swaps this module for `src/hosted/transport.ts`. */
-export const HOSTED: boolean = false;
-
 export function agentFetch(path: string, init?: RequestInit): Promise<Response> {
   return fetch(path, init);
 }

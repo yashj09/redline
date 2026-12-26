@@ -6,8 +6,6 @@ import { writeFileSync } from "./node/fs";
 
 export type { AgentEvents } from "@/lib/transport";
 
-export const HOSTED: boolean = true;
-
 writeFileSync("/deployments/testnet.json", deploymentRecord);
 
 async function startPaperAgent(): Promise<AgentEngine> {

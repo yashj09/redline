@@ -1,12 +1,51 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Redline: a trading agent that can’t cross your line</title>
+    <meta
+      name="description"
+      content="Set a limit in a Stellar contract and let an agent trade on its own. Drag its trade past the line and the deployed contract refuses it."
+    />
+    <meta name="theme-color" content="#f7f7f6" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Redline · Autonomous Perps Mandate Console</title>
+    <link rel="canonical" href="https://redline-stellar.vercel.app/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Redline" />
+    <meta property="og:url" content="https://redline-stellar.vercel.app/" />
+    <meta property="og:title" content="A trading agent that can’t cross your line" />
+    <meta
+      property="og:description"
+      content="You set the limit in a Stellar contract. The agent trades on its own. Past the line, the contract says no. Try to break it."
+    />
+    <meta property="og:image" content="https://redline-stellar.vercel.app/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="The word Refused in red above a $20.00 limit line. $50.00 is over your $20.00 limit."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="A trading agent that can’t cross your line" />
+    <meta
+      name="twitter:description"
+      content="You set the limit in a Stellar contract. The agent trades on its own. Past the line, the contract says no. Try to break it."
+    />
+    <meta name="twitter:image" content="https://redline-stellar.vercel.app/og.png" />
+
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="./node_modules/@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2"
+    />
+    <link rel="preconnect" href="https://soroban-testnet.stellar.org" crossorigin />
+    <link rel="preconnect" href="https://horizon.stellar.org" crossorigin />
   </head>
-  <body class="bg-background text-foreground antialiased">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

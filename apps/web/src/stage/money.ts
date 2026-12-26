@@ -1,0 +1,13 @@
+export const usd = (amount: number): string => `$${Math.abs(amount).toFixed(2)}`;
+
+/** Whole dollars lose their cents: "$10", but "$10.50". */
+export const shortUsd = (amount: number): string =>
+  Number.isInteger(Math.round(amount * 100) / 100) ? `$${Math.round(Math.abs(amount))}` : usd(amount);
+
+export const signedUsd = (amount: number): string => {
+  const cents = Math.round(amount * 100);
+  if (cents === 0) return "$0.00";
+  return `${cents < 0 ? "\u2212" : "+"}${usd(amount)}`;
+};
+
+export const xlmPrice = (price: number): string => `$${price.toFixed(4)}`;

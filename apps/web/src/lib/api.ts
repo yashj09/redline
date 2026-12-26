@@ -1,5 +1,4 @@
 import { agentFetch } from "@/lib/transport";
-import { signStellarXdr } from "./wallet";
 import {
   parseAdoptPlanResponse,
   parseConsoleMeta,
@@ -78,6 +77,18 @@ export async function createDemoOwner(): Promise<{
   };
 }
 
+export async function startDemoApi(): Promise<{ mandate: ContractId; state: ConsoleState }> {
+  const raw = await requestJson<{ mandateId: unknown; state: unknown }>("/api/demo/start", {
+    method: "POST",
+    body: "{}",
+  });
+  return { mandate: parseContractId(raw.mandateId), state: parseConsoleState(raw.state) };
+}
+
+export async function killDemoAgentApi(): Promise<void> {
+  await requestJson("/api/demo/kill-agent", { method: "POST", body: "{}" });
+}
+
 export async function connectWalletOwnerApi(address: string): Promise<void> {
   await requestJson("/api/owner/connect", {
     method: "POST",
@@ -150,6 +161,7 @@ export async function submitOwnerAction(
   }
 
   if (raw.status === "needs-signature" && raw.xdr) {
+    const { signStellarXdr } = await import("./wallet");
     const signedXdr = await signStellarXdr(raw.xdr, ownerAddress);
     const submitted = await requestJson<{ status: "submitted"; tx: unknown; mandateId?: string }>(
       "/api/owner/submit",
