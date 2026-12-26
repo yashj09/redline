@@ -5,6 +5,7 @@ members = [
     "contracts/adopter",
     "contracts/verifier",
     "contracts/mandate",
+    "contracts/portage",
 ]
 
 [workspace.dependencies]
