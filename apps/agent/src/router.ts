@@ -1,0 +1,442 @@
+import {
+  MODES,
+  errorMessage,
+  parseAccountId,
+  parseBps,
+  parseContractId,
+  parseStrategyKind,
+  STRATEGIES,
+  parseTokenAmount,
+  type Mode,
+} from "@redline/core";
+import {
+  AiProviderError,
+  DraftValidationError,
+  MAX_DRAFT_PROMPT_CHARS,
+} from "./ai/index.js";
+import {
+  AiDisabledError,
+  DecisionNotFoundError,
+  LimitsValidationError,
+  defaultLimitsForm,
+  StrategyConflict,
+  type AgentEngine,
+} from "./engine.js";
+import type { LimitsForm, OwnerAction } from "./types.js";
+
+export class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export interface ApiRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly query: URLSearchParams;
+  readonly readBody: () => Promise<Record<string, unknown>>;
+}
+
+export interface ApiReply {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+const reply = (status: number, body: unknown): ApiReply => ({ status, body });
+
+export function parseJsonObject(raw: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "Invalid JSON body");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new HttpError(400, "JSON body must be an object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function parseModeField(raw: unknown): Mode {
+  if (typeof raw !== "string" || !(MODES as readonly string[]).includes(raw)) {
+    throw new HttpError(400, `Invalid mode: ${String(raw)}`);
+  }
+  return raw as Mode;
+}
+
+function parseLimitsFormBody(raw: unknown): LimitsForm {
+  const defaults = defaultLimitsForm();
+  if (!raw || typeof raw !== "object") return defaults;
+  const obj = raw as Record<string, unknown>;
+  return {
+    maxOrderNotional:
+      obj.maxOrderNotional !== undefined
+        ? parseTokenAmount(obj.maxOrderNotional as string | number | bigint)
+        : defaults.maxOrderNotional,
+    maxPositionNotional:
+      obj.maxPositionNotional !== undefined
+        ? parseTokenAmount(obj.maxPositionNotional as string | number | bigint)
+        : defaults.maxPositionNotional,
+    maxLeverageBps:
+      obj.maxLeverageBps !== undefined
+        ? parseBps(Number(obj.maxLeverageBps))
+        : defaults.maxLeverageBps,
+    ...(obj.expiresAtLedger !== undefined
+      ? { expiresAtLedger: Number(obj.expiresAtLedger) }
+      : {
+          expiresInLedgers:
+            obj.expiresInLedgers !== undefined
+              ? Number(obj.expiresInLedgers)
+              : defaults.expiresInLedgers,
+        }),
+    heartbeatLedgers:
+      obj.heartbeatLedgers !== undefined
+        ? Number(obj.heartbeatLedgers)
+        : defaults.heartbeatLedgers,
+    unwindBounty:
+      obj.unwindBounty !== undefined
+        ? parseTokenAmount(obj.unwindBounty as string | number | bigint)
+        : defaults.unwindBounty,
+    maxDailyLoss:
+      obj.maxDailyLoss !== undefined
+        ? parseTokenAmount(obj.maxDailyLoss as string | number | bigint)
+        : defaults.maxDailyLoss,
+    maxDrawdownBps:
+      obj.maxDrawdownBps !== undefined
+        ? parseBps(Number(obj.maxDrawdownBps))
+        : defaults.maxDrawdownBps,
+    ...(typeof obj.includeLending === "boolean" ? { includeLending: obj.includeLending } : {}),
+    ...(typeof obj.includeRefinancer === "boolean"
+      ? { includeRefinancer: obj.includeRefinancer }
+      : {}),
+  };
+}
+
+function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
+  const kind = body.kind;
+  switch (kind) {
+    case "deploy":
+      return {
+        kind: "deploy",
+        strategyKind: parseStrategyKind(body.strategyKind ??
+          (body.strategy === "trend-follower" ? "trend" : body.strategy ?? "trend")),
+        limits: parseLimitsFormBody(body.limits),
+      };
+    case "deposit":
+      if (typeof body.mandateId !== "string" || body.amount === undefined) {
+        throw new HttpError(400, "deposit requires mandateId and amount");
+      }
+      return {
+        kind: "deposit",
+        mandateId: parseContractId(body.mandateId),
+        amount: parseTokenAmount(body.amount as string | number | bigint),
+      };
+    case "set-mode":
+      if (typeof body.mandateId !== "string" || body.to === undefined) {
+        throw new HttpError(400, "set-mode requires mandateId and to");
+      }
+      return {
+        kind: "set-mode",
+        mandateId: parseContractId(body.mandateId),
+        to: parseModeField(body.to),
+      };
+    case "kill":
+      if (typeof body.mandateId !== "string") {
+        throw new HttpError(400, "kill requires mandateId");
+      }
+      return {
+        kind: "kill",
+        mandateId: parseContractId(body.mandateId),
+      };
+    case "open-loan":
+      if (
+        typeof body.mandateId !== "string" ||
+        typeof body.pool !== "string" ||
+        body.collateralAmount === undefined ||
+        body.borrowAmount === undefined
+      ) {
+        throw new HttpError(400, "open-loan requires mandateId, pool, collateralAmount, and borrowAmount");
+      }
+      return {
+        kind: "open-loan",
+        mandateId: parseContractId(body.mandateId),
+        pool: parseContractId(body.pool),
+        collateralAmount: parseTokenAmount(body.collateralAmount as string | number | bigint),
+        borrowAmount: parseTokenAmount(body.borrowAmount as string | number | bigint),
+      };
+    case "close-loan":
+      if (typeof body.mandateId !== "string" || body.topUp === undefined) {
+        throw new HttpError(400, "close-loan requires mandateId and topUp");
+      }
+      return {
+        kind: "close-loan",
+        mandateId: parseContractId(body.mandateId),
+        topUp: parseTokenAmount(body.topUp as string | number | bigint),
+      };
+    case "recall-idle":
+      if (typeof body.mandateId !== "string" || typeof body.pool !== "string") {
+        throw new HttpError(400, "recall-idle requires mandateId and pool");
+      }
+      return {
+        kind: "recall-idle",
+        mandateId: parseContractId(body.mandateId),
+        pool: parseContractId(body.pool),
+        amount:
+          body.amount === undefined || body.amount === "all"
+            ? "all"
+            : parseTokenAmount(body.amount as string | number | bigint),
+      };
+    case "adopt-loan":
+      if (
+        typeof body.mandateId !== "string" ||
+        typeof body.fromPool !== "string" ||
+        typeof body.toPool !== "string" ||
+        body.debtLimit === undefined
+      ) {
+        throw new HttpError(400, "adopt-loan requires mandateId, fromPool, toPool, and debtLimit");
+      }
+      return {
+        kind: "adopt-loan",
+        mandateId: parseContractId(body.mandateId),
+        fromPool: parseContractId(body.fromPool),
+        toPool: parseContractId(body.toPool),
+        debtLimit: parseTokenAmount(body.debtLimit as string | number | bigint),
+      };
+    default:
+      throw new HttpError(400, `Unsupported OwnerAction kind: ${String(kind)}`);
+  }
+}
+
+async function route(engine: AgentEngine, request: ApiRequest): Promise<ApiReply> {
+  const { method, path } = request;
+
+  if (method === "GET" && path === "/api/health") {
+    return reply(200, { ok: true, runMode: engine.runMode });
+  }
+
+  if (method === "GET" && path === "/api/strategies") {
+    return reply(200, Object.values(STRATEGIES).map(({ id, name, description, needs }) =>
+      ({ id, name, description, needs })));
+  }
+
+  if (method === "GET" && path === "/api/state") {
+    return reply(200, engine.getState());
+  }
+
+  if (method === "GET" && path === "/api/meta") {
+    return reply(200, engine.getMeta());
+  }
+
+  if (method === "GET" && path === "/api/decisions") {
+    const mandateParam = request.query.get("mandate");
+    const limitParam = request.query.get("limit");
+    const mandateId = mandateParam ? parseContractId(mandateParam) : undefined;
+    const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+    return reply(200, engine.getDecisions(mandateId, Number.isFinite(limit) ? limit : 100));
+  }
+
+  if (method === "GET" && path === "/api/report/latest") {
+    const report = await engine.getLatestSignedReport();
+    if (!report) {
+      return reply(404, { error: "No signed report available in this run mode" });
+    }
+    return reply(200, report);
+  }
+
+  if (method === "POST" && path === "/api/demo/owner") {
+    const result = await engine.createDemoOwner();
+    return reply(200, result);
+  }
+
+  if (method === "POST" && path === "/api/owner/connect") {
+    const body = await request.readBody();
+    if (typeof body.address !== "string") {
+      throw new HttpError(400, "address is required");
+    }
+    const owner = engine.connectWalletOwner(parseAccountId(body.address));
+    return reply(200, { owner });
+  }
+
+  if (method === "POST" && path === "/api/owner/actions") {
+    const body = await request.readBody();
+    const action = parseOwnerActionBody(body);
+    const result = await engine.executeOwnerAction(action);
+    return reply(200, result);
+  }
+
+  if (method === "POST" && path === "/api/owner/submit") {
+    const body = await request.readBody();
+    if (typeof body.xdr !== "string" || body.xdr.length === 0) {
+      throw new HttpError(400, "xdr is required");
+    }
+    const pendingActionId =
+      typeof body.pendingActionId === "string" ? body.pendingActionId : undefined;
+    const result = await engine.submitWalletSignedXdr(body.xdr, pendingActionId);
+    return reply(200, result);
+  }
+
+  if (method === "POST" && path === "/api/agent/strategy") {
+    const body = await request.readBody();
+    if (typeof body.mandateId !== "string") throw new HttpError(400, "mandateId is required");
+    await engine.setStrategy(parseContractId(body.mandateId), parseStrategyKind(body.strategyKind));
+    return reply(200, { ok: true, state: engine.getState() });
+  }
+
+  if (method === "POST" && path === "/api/agent/start") {
+    const body = await request.readBody();
+    if (typeof body.mandateId !== "string") {
+      throw new HttpError(400, "mandateId is required");
+    }
+    await engine.startAgent(parseContractId(body.mandateId));
+    return reply(200, { ok: true, state: engine.getState() });
+  }
+
+  if (method === "POST" && path === "/api/agent/stop") {
+    const body = await request.readBody();
+    if (typeof body.mandateId !== "string") {
+      throw new HttpError(400, "mandateId is required");
+    }
+    await engine.stopAgent(parseContractId(body.mandateId));
+    return reply(200, { ok: true, state: engine.getState() });
+  }
+
+  if (method === "POST" && path === "/api/agent/heartbeat") {
+    const body = await request.readBody();
+    if (typeof body.sending !== "boolean") {
+      throw new HttpError(400, "sending (boolean) is required");
+    }
+    const mandateId =
+      typeof body.mandateId === "string" ? parseContractId(body.mandateId) : undefined;
+    engine.setHeartbeatSending(body.sending, mandateId);
+    return reply(200, { ok: true, sending: body.sending, state: engine.getState() });
+  }
+
+  if (method === "POST" && path === "/api/scenario") {
+    const body = await request.readBody();
+    const rawName = body.name;
+    if (rawName !== null && rawName !== undefined && typeof rawName !== "string") {
+      throw new HttpError(400, "name must be a string or null");
+    }
+    const name = rawName === undefined || rawName === "" ? null : rawName;
+    const feed = engine.setScenario(name);
+    return reply(200, { ok: true, scenario: name, feed });
+  }
+
+  if (method === "GET" && path === "/api/lending/refinance-plan") {
+    const mandateParam = request.query.get("mandate");
+    if (!mandateParam) {
+      throw new HttpError(400, "mandate query param is required");
+    }
+    const toPoolParam = request.query.get("toPool");
+    const plan = await engine.getRefinancePlan(
+      parseContractId(mandateParam),
+      toPoolParam ? parseContractId(toPoolParam) : undefined,
+    );
+    return reply(200, plan);
+  }
+
+  if (method === "GET" && path === "/api/lending/adopt-plan") {
+    const mandateParam = request.query.get("mandate");
+    if (!mandateParam) {
+      throw new HttpError(400, "mandate query param is required");
+    }
+    const plan = await engine.getAdoptPlan(parseContractId(mandateParam));
+    return reply(200, plan);
+  }
+
+  if (method === "POST" && path === "/api/agent/refinance") {
+    const body = await request.readBody();
+    if (typeof body.mandateId !== "string") {
+      throw new HttpError(400, "mandateId is required");
+    }
+    const toPool = typeof body.toPool === "string" ? parseContractId(body.toPool) : undefined;
+    const receiver =
+      typeof body.receiver === "string" ? parseContractId(body.receiver) : undefined;
+    const result = await engine.refinanceLoan(parseContractId(body.mandateId), toPool, receiver);
+    return reply(200, result);
+  }
+
+  if (method === "POST" && path === "/api/agent/force-open") {
+    const body = await request.readBody();
+    if (typeof body.mandateId !== "string") {
+      throw new HttpError(400, "mandateId is required");
+    }
+    const result = await engine.forceOpen(parseContractId(body.mandateId));
+    return reply(200, result);
+  }
+
+  if (method === "POST" && path === "/api/ai/draft") {
+    const body = await request.readBody();
+    if (typeof body.prompt !== "string") {
+      throw new HttpError(400, "prompt (string) is required");
+    }
+    const trimmed = body.prompt.trim();
+    if (trimmed.length === 0) {
+      throw new HttpError(400, "prompt cannot be empty");
+    }
+    if (trimmed.length > MAX_DRAFT_PROMPT_CHARS) {
+      throw new HttpError(400, `prompt exceeds ${MAX_DRAFT_PROMPT_CHARS} characters`);
+    }
+    const draft = await engine.draftLimits(trimmed);
+    return reply(200, draft);
+  }
+
+  if (method === "POST" && path === "/api/decisions/explain") {
+    const body = await request.readBody();
+    if (typeof body.mandateId !== "string" || typeof body.decisionId !== "string") {
+      throw new HttpError(400, "mandateId and decisionId are required");
+    }
+    const result = await engine.explainDecisionNow(
+      parseContractId(body.mandateId),
+      body.decisionId,
+    );
+    return reply(200, result);
+  }
+
+  if (method === "POST" && path === "/api/unwind/stranger") {
+    const body = await request.readBody();
+    if (typeof body.mandateId !== "string") {
+      throw new HttpError(400, "mandateId is required");
+    }
+    const result = await engine.unwindAsStranger(parseContractId(body.mandateId));
+    return reply(200, result);
+  }
+
+  return reply(404, { error: `Not found: ${method} ${path}` });
+}
+
+export function errorReply(err: unknown, label: string): ApiReply {
+  if (err instanceof DraftValidationError) {
+    return reply(422, { error: err.message, errors: err.errors });
+  }
+  const status =
+    err instanceof AiDisabledError
+      ? 503
+      : err instanceof DecisionNotFoundError
+        ? 404
+        : err instanceof AiProviderError
+          ? (err.status === 504 ? 504 : 502)
+          : err instanceof LimitsValidationError
+            ? 400
+            : err instanceof StrategyConflict
+              ? 409
+              : err instanceof HttpError
+                ? err.status
+                : err instanceof TypeError || err instanceof RangeError
+                  ? 400
+                  : 500;
+  if (status >= 500 && !(err instanceof AiDisabledError)) {
+    console.error(`[agent] ${label} failed:`, err);
+  }
+  return reply(status, { error: errorMessage(err) });
+}
+
+export async function handleApiRequest(engine: AgentEngine, request: ApiRequest): Promise<ApiReply> {
+  try {
+    return await route(engine, request);
+  } catch (err) {
+    return errorReply(err, `${request.method} ${request.path}`);
+  }
+}
