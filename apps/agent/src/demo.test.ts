@@ -98,7 +98,7 @@ describe("paper demo at 10x", () => {
     expect(exit).toHaveLength(1);
     const realisedLoss = (entry.notional * (entry.entryPrice - exit[0]!)) / entry.entryPrice;
 
-    expect((await unwind(p)).status).toBe(500);
+    expect(await unwind(p)).toEqual({ status: 409, body: { error: "Contract error #11 NotUnwindable" } });
     await kill(p);
     expect(p.row()).toMatchObject({ agentRunning: false, heartbeat: { sending: false } });
     const lapse = await secondsUntil(p, (row) => row.unwindable === "HeartbeatLapsed");
@@ -112,6 +112,19 @@ describe("paper demo at 10x", () => {
       lifecycle: "Unwound", equity: 0n, pnl: -(realisedLoss + 2n * EXEC_FEE),
       usage: { inMarket: 0n, dailyLoss: 0n, drawdownBps: 0 },
     });
+  });
+
+  it("never shows a trade's money without its position", async () => {
+    const p = await open();
+    await start(p);
+    const began = p.events.length;
+    await secondsUntil(p, (row) => row.position !== null);
+    await crash(p);
+    await secondsUntil(p, (row) => row.mode === "Stopped");
+
+    const equities = p.events.slice(began).flatMap((ev) => (ev.event === "state" ? [ev.data.strategies[0]!.equity] : []));
+    expect(equities.length).toBeGreaterThan(20);
+    expect(equities.filter((equity) => equity < 190_000_000n || equity > 200_000_000n)).toEqual([]);
   });
 
   it("closes a dead agent's open position when a stranger unwinds", async () => {

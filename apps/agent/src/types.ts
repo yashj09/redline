@@ -172,6 +172,8 @@ export interface StrategyRow {
   readonly unwindable: UnwindReason | null;
   readonly equity: TokenAmount;
   readonly pnl: TokenAmount;
+  /** Cash the Owner can take out now. The rest of `equity` is in the market, lent out or kept for closing fees. */
+  readonly withdrawable: TokenAmount;
   readonly position: PositionRow | null;
   readonly health: StrategyHealth;
   readonly limits: LimitsView;
@@ -230,8 +232,10 @@ export interface LimitsForm {
 export type OwnerAction =
   | { readonly kind: "deploy"; readonly limits: LimitsForm; readonly strategyKind: StrategyKind }
   | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: TokenAmount }
+  | { readonly kind: "withdraw"; readonly mandateId: ContractId; readonly amount: TokenAmount | "all" }
   | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
   | { readonly kind: "kill"; readonly mandateId: ContractId }
+  | { readonly kind: "unwind"; readonly mandateId: ContractId }
   | {
       readonly kind: "open-loan";
       readonly mandateId: ContractId;

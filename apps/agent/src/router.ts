@@ -7,7 +7,9 @@ import {
   parseStrategyKind,
   STRATEGIES,
   parseTokenAmount,
+  SimulationError,
   type Mode,
+  type TokenAmount,
 } from "@redline/core";
 import {
   AiProviderError,
@@ -65,6 +67,10 @@ function parseModeField(raw: unknown): Mode {
     throw new HttpError(400, `Invalid mode: ${String(raw)}`);
   }
   return raw as Mode;
+}
+
+function parseAmountOrAll(raw: unknown): TokenAmount | "all" {
+  return raw === "all" ? "all" : parseTokenAmount(raw as string | number | bigint);
 }
 
 function parseForceOpenOrder(body: Record<string, unknown>): ForceOpenOrder {
@@ -145,6 +151,15 @@ function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
         mandateId: parseContractId(body.mandateId),
         amount: parseTokenAmount(body.amount as string | number | bigint),
       };
+    case "withdraw":
+      if (typeof body.mandateId !== "string" || body.amount === undefined) {
+        throw new HttpError(400, "withdraw requires mandateId and amount");
+      }
+      return {
+        kind: "withdraw",
+        mandateId: parseContractId(body.mandateId),
+        amount: parseAmountOrAll(body.amount),
+      };
     case "set-mode":
       if (typeof body.mandateId !== "string" || body.to === undefined) {
         throw new HttpError(400, "set-mode requires mandateId and to");
@@ -155,13 +170,11 @@ function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
         to: parseModeField(body.to),
       };
     case "kill":
+    case "unwind":
       if (typeof body.mandateId !== "string") {
-        throw new HttpError(400, "kill requires mandateId");
+        throw new HttpError(400, `${kind} requires mandateId`);
       }
-      return {
-        kind: "kill",
-        mandateId: parseContractId(body.mandateId),
-      };
+      return { kind, mandateId: parseContractId(body.mandateId) };
     case "open-loan":
       if (
         typeof body.mandateId !== "string" ||
@@ -195,10 +208,7 @@ function parseOwnerActionBody(body: Record<string, unknown>): OwnerAction {
         kind: "recall-idle",
         mandateId: parseContractId(body.mandateId),
         pool: parseContractId(body.pool),
-        amount:
-          body.amount === undefined || body.amount === "all"
-            ? "all"
-            : parseTokenAmount(body.amount as string | number | bigint),
+        amount: body.amount === undefined ? "all" : parseAmountOrAll(body.amount),
       };
     case "adopt-loan":
       if (
@@ -429,6 +439,11 @@ async function route(engine: AgentEngine, request: ApiRequest): Promise<ApiReply
   return reply(404, { error: `Not found: ${method} ${path}` });
 }
 
+/** A contract answered no. The message names the contract's error. */
+function isRefusal(err: unknown): boolean {
+  return err instanceof SimulationError && (err.contractErrorCode ?? err.tokenErrorCode) !== null;
+}
+
 export function errorReply(err: unknown, label: string): ApiReply {
   if (err instanceof DraftValidationError) {
     return reply(422, { error: err.message, errors: err.errors });
@@ -442,7 +457,7 @@ export function errorReply(err: unknown, label: string): ApiReply {
           ? (err.status === 504 ? 504 : 502)
           : err instanceof LimitsValidationError
             ? 400
-            : err instanceof StrategyConflict
+            : err instanceof StrategyConflict || isRefusal(err)
               ? 409
               : err instanceof HttpError
                 ? err.status

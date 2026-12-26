@@ -201,7 +201,9 @@ describe("risk engine rule table", () => {
     const t0 = 1_797_700_000;
     const r0 = evaluateRisk(null, makeObs({ equity: 200_000_000n, mode: "Normal", observedAt: t0 }), LIMITS);
 
-    const afterDeposit = adjustRiskStateForCashFlow(r0.state, parseTokenAmount(100_000_000n));
+    const afterDeposit = adjustRiskStateForCashFlow(
+      r0.state, parseTokenAmount(200_000_000n), parseTokenAmount(100_000_000n),
+    );
     expect(afterDeposit.highWaterMark).toBe(300_000_000n);
     expect(afterDeposit.dayStartEquity).toBe(300_000_000n);
 
@@ -214,7 +216,9 @@ describe("risk engine rule table", () => {
     expect(r1.dailyLoss).toBe(0n);
     expect(r1.intent).toBeNull();
 
-    const afterWithdraw = adjustRiskStateForCashFlow(r1.state, parseTokenAmount(-150_000_000n));
+    const afterWithdraw = adjustRiskStateForCashFlow(
+      r1.state, parseTokenAmount(300_000_000n), parseTokenAmount(-150_000_000n),
+    );
     expect(afterWithdraw.highWaterMark).toBe(150_000_000n);
     expect(afterWithdraw.dayStartEquity).toBe(150_000_000n);
 
@@ -227,4 +231,23 @@ describe("risk engine rule table", () => {
     expect(r2.dailyLoss).toBe(0n);
     expect(r2.intent).toBeNull();
   });
+
+  it.each([-150_000_000n, -189_999_999n, -190_000_000n, 1_000_000_000n])(
+    "keeps a 5%% drawdown and a 1 USDC loss as they were when the Owner moves %s",
+    (moved) => {
+      const at = 1_797_700_000;
+      const { state } = evaluateRisk(null, makeObs({ equity: 200_000_000n, mode: "Normal", observedAt: at }), LIMITS);
+      const equity = parseTokenAmount(190_000_000n);
+
+      const after = evaluateRisk(
+        adjustRiskStateForCashFlow(state, equity, parseTokenAmount(moved)),
+        makeObs({ equity: equity + moved, mode: "Normal", observedAt: at }),
+        LIMITS,
+      );
+      expect(after.dailyLoss).toBe(10_000_000n);
+      expect(after.drawdownBps).toBeLessThanOrEqual(500);
+      if (equity + moved > 1_000_000n) expect(after.drawdownBps).toBeGreaterThanOrEqual(499);
+      expect(after.intent).toBeNull();
+    },
+  );
 });

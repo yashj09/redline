@@ -1,6 +1,7 @@
 import {
   parseTokenAmount,
   type IdleSupply,
+  type Lifecycle,
   type LoanSnapshot,
   type PositionView,
   type Price18,
@@ -8,6 +9,7 @@ import {
   type TokenAmount,
 } from "../domain.js";
 import { PRICE_SCALE } from "../prices/decimal.js";
+import { ZENEX_DEFAULT_EXEC_FEE } from "./zenex.js";
 
 export interface EquityLendingInput {
   readonly idleSupplies?: readonly IdleSupply[];
@@ -23,6 +25,20 @@ export function unrealizedPnl(pos: PositionView, tick: PriceTick): bigint {
   const exitPrice = positionExitPrice(pos, tick);
   const delta = pos.side === "long" ? exitPrice - pos.entryPrice : pos.entryPrice - exitPrice;
   return (pos.notional * delta) / pos.entryPrice;
+}
+
+/**
+ * What `withdraw` in contracts/mandate/src/lib.rs would pay out now. Margin and lent money are not cash, and each
+ * open position keeps one execution fee back so that it can still be closed.
+ */
+export function withdrawableNow(
+  lifecycle: Lifecycle,
+  cash: TokenAmount,
+  positions: readonly PositionView[],
+  execFee: TokenAmount = ZENEX_DEFAULT_EXEC_FEE,
+): TokenAmount {
+  const available = cash - BigInt(positions.length) * execFee;
+  return parseTokenAmount(lifecycle === "Unwound" || available < 0n ? 0n : available);
 }
 
 export function computeEquity(

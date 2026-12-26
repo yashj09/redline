@@ -512,9 +512,9 @@ export class Runner<S> {
     return this.riskState;
   }
 
-  recordCashFlow(delta: TokenAmount): RiskState | null {
+  recordCashFlow(equityBefore: TokenAmount, delta: TokenAmount): RiskState | null {
     if (!this.riskState) return null;
-    this.riskState = adjustRiskStateForCashFlow(this.riskState, delta);
+    this.riskState = adjustRiskStateForCashFlow(this.riskState, equityBefore, delta);
     if (this.options.riskStatePath) {
       saveRiskStateFile(this.options.riskStatePath, this.riskState);
     }

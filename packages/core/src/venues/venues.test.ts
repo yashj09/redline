@@ -92,7 +92,7 @@ describe("simulated venue adapter", () => {
       },
       t0,
     );
-    expect(openOutcome).toEqual({ kind: "simulated", fillPrice: t0.ask });
+    expect(openOutcome).toEqual({ kind: "simulated", fillPrice: t0.ask, fillNotional: 100_000_000n });
     expect(adapter.idleBalance).toBe(200_000_000n - 30_000_000n - ZENEX_DEFAULT_EXEC_FEE);
 
     const pos = await adapter.positions(MANDATE_ID);
@@ -114,7 +114,7 @@ describe("simulated venue adapter", () => {
       { kind: "reduce", market: MARKET, side: "long", notional: "all" },
       tExit,
     );
-    expect(closeOutcome).toEqual({ kind: "simulated", fillPrice: tExit.bid });
+    expect(closeOutcome).toEqual({ kind: "simulated", fillPrice: tExit.bid, fillNotional: 100_000_000n });
     expect(await adapter.positions(MANDATE_ID)).toEqual([]);
     // Returned ~1 USDC profit minus 0.02 USDC total exec fees
     expect(adapter.idleBalance > 209_000_000n).toBe(true);

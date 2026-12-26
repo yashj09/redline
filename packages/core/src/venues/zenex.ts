@@ -1,3 +1,4 @@
+import { StrKey, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import {
   parsePrice18,
   parseTokenAmount,
@@ -95,12 +96,30 @@ export interface ZenexAdapterOptions {
   readonly onSignedReport?: (record: SignedReportRecord) => void;
 }
 
-function toSubmittedOutcome(res: TxSubmissionResult): Outcome {
+const FILL_EVENTS = new Set(["open_fill", "increase_fill", "decrease_fill", "close_fill"]);
+
+/** The price and size the market reports for the order it filled. */
+function readFill(
+  market: ContractId,
+  events: readonly xdr.ContractEvent[],
+): Pick<Extract<Outcome, { kind: "submitted" }>, "fillPrice" | "fillNotional"> {
+  for (const { contractId, body } of events) {
+    const { topics, data } = body.value;
+    if (!contractId || StrKey.encodeContract(contractId.value) !== market) continue;
+    if (!topics[0] || !FILL_EVENTS.has(String(scValToNative(topics[0])))) continue;
+    const fill = scValToNative(data) as { price: bigint; notional: bigint };
+    return { fillPrice: parsePrice18(fill.price), fillNotional: parseTokenAmount(fill.notional) };
+  }
+  return {};
+}
+
+export function toSubmittedOutcome(market: ContractId, res: TxSubmissionResult): Outcome {
   return {
     kind: "submitted",
     txHash: res.txHash,
     status: res.status,
     ...(res.error ? { error: res.error } : {}),
+    ...readFill(market, res.events ?? []),
   };
 }
 
@@ -158,17 +177,17 @@ export class ZenexVenueAdapter implements VenueAdapter {
   ): Promise<Outcome> {
     if (intent.kind === "set-mode") {
       const res = await this.mandateClient.setMode(this.agentSigner, intent.to);
-      return toSubmittedOutcome(res);
+      return toSubmittedOutcome(this.venue.market, res);
     }
 
     if (intent.kind === "supply-idle") {
       const res = await this.mandateClient.supplyIdle(this.agentSigner, intent.pool, intent.amount);
-      return toSubmittedOutcome(res);
+      return toSubmittedOutcome(this.venue.market, res);
     }
 
     if (intent.kind === "recall-idle") {
       const res = await this.mandateClient.recallIdle(this.agentSigner, intent.pool, intent.amount);
-      return toSubmittedOutcome(res);
+      return toSubmittedOutcome(this.venue.market, res);
     }
 
     if (intent.kind === "refinance") {
@@ -177,7 +196,7 @@ export class ZenexVenueAdapter implements VenueAdapter {
         intent.toPool,
         intent.receiver,
       );
-      return toSubmittedOutcome(res);
+      return toSubmittedOutcome(this.venue.market, res);
     }
 
     const { signed, closeTime } = await this.stellar.buildSignedPriceReport(
@@ -204,7 +223,7 @@ export class ZenexVenueAdapter implements VenueAdapter {
       const res = intent.fundFrom
         ? await this.mandateClient.openFunded(this.agentSigner, intent.fundFrom, orderArgs)
         : await this.mandateClient.open(this.agentSigner, orderArgs);
-      return toSubmittedOutcome(res);
+      return toSubmittedOutcome(this.venue.market, res);
     }
 
     const priceBound = computePriceBound("reduce", intent.side, tick, this.slippageBps);
@@ -215,7 +234,7 @@ export class ZenexVenueAdapter implements VenueAdapter {
       priceBound,
       signedPrice: signed,
     });
-    return toSubmittedOutcome(res);
+    return toSubmittedOutcome(this.venue.market, res);
   }
 }
 

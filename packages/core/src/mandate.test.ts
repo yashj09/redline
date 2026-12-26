@@ -7,7 +7,7 @@ import {
   decodeUnwindReason,
   parseMandateState,
 } from "./mandate.js";
-import { extractContractErrorCode, formatContractError } from "./stellar.js";
+import { decodeDiagnosticContractError, extractContractErrorCode, formatContractError } from "./stellar.js";
 
 const MARKET_ID = parseContractId("CAJ3A5JMM223OKDKEHWCKX43JHNPEMMWW5UHYIKZOW4SYEPWP5LKH5XP");
 const MANDATE_ID = parseContractId("CCVHJS4CY7GR76WGSJRPBFWVKF4IQ33ANHR7CDBT5D4JBMANDZQA64GW");
@@ -76,5 +76,19 @@ describe("mandate state decoding and error formatting", () => {
     expect(formatContractError(7)).toBe("#7 OrderTooLarge");
     expect(formatContractError(720)).toBe("#720 PositionNotFound");
     expect(formatContractError(721)).toBe("#721 NotionalLocked");
+  });
+
+  it("does not read the token contract's #10 as the Mandate's Expired", () => {
+    // From testnet: a deposit larger than the owner's USDC. The token raises #10, then the Mandate re-raises it.
+    const raisedByToken =
+      "AAAAAAAAAAAAAAABICLVbgq6ZFFvbmJgTSliMr6GT/37hNWGE+dCPKzgKygAAAACAAAAAAAAAAIAAAAPAAAABWVycm9yAAAAAAAAAgAAAAAAAAAKAAAAEAAAAAEAAAAEAAAADgAAADFyZXN1bHRpbmcgYmFsYW5jZSBpcyBub3Qgd2l0aGluIHRoZSBhbGxvd2VkIHJhbmdlAAAAAAAABgAAAAAAAAAAAAAABv/8coI6S0BhAAAABn//////////";
+    const raisedAgainByMandate =
+      "AAAAAAAAAAAAAAABqAEx/ujaU8XTK9mGYuFi+RNivIPvZ0CQTRnGQ5LAVK4AAAACAAAAAAAAAAIAAAAPAAAABWVycm9yAAAAAAAAAgAAAAAAAAAKAAAAEAAAAAEAAAADAAAADgAAABRjb250cmFjdCBjYWxsIGZhaWxlZAAAAA8AAAAIdHJhbnNmZXIAAAAQAAAAAQAAAAMAAAASAAAAAAAAAAD90TznkA720olDzlQbvu+Yw4u6cDHFVBvvwCaEdxrLbAAAABIAAAABqAEx/ujaU8XTK9mGYuFi+RNivIPvZ0CQTRnGQ5LAVK4AAAAKAAAAAAAAAAAAA41+pMaAAA==";
+
+    expect(decodeDiagnosticContractError([raisedByToken, raisedAgainByMandate])).toEqual({
+      contractErrorCode: null,
+      details: ["token contract #10: not enough balance"],
+    });
+    expect(decodeDiagnosticContractError([raisedAgainByMandate]).contractErrorCode).toBe(10);
   });
 });

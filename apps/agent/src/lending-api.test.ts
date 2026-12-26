@@ -201,7 +201,7 @@ describe("lending OwnerActions through OwnerSigner registry", () => {
     expect(cashFlow).toBe(parseTokenAmount(410_000_000n));
     expect(beforeEquity + cashFlow).toBe(afterEquity);
 
-    const adjustedRisk = adjustRiskStateForCashFlow(risk0, cashFlow);
+    const adjustedRisk = adjustRiskStateForCashFlow(risk0, beforeEquity, cashFlow);
     const evaluated = evaluateRisk(
       adjustedRisk,
       {

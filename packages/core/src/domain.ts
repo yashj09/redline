@@ -304,10 +304,18 @@ export type Verdict =
   | { readonly kind: "allowed" }
   | { readonly kind: "blocked"; readonly by: "mode" | "limit" | "loss" | "chain"; readonly reason: string };
 
+/** `fillNotional` is what a trade really opened or closed, on the side its Intent names. Only trades have one. */
 export type Outcome =
   | { readonly kind: "shadow"; readonly hypotheticalFill: Price18 }
-  | { readonly kind: "simulated"; readonly fillPrice: Price18 }
-  | { readonly kind: "submitted"; readonly txHash: TxHash; readonly status: "SUCCESS" | "FAILED"; readonly error?: string }
+  | { readonly kind: "simulated"; readonly fillPrice: Price18; readonly fillNotional?: TokenAmount }
+  | {
+      readonly kind: "submitted";
+      readonly txHash: TxHash;
+      readonly status: "SUCCESS" | "FAILED";
+      readonly error?: string;
+      readonly fillPrice?: Price18;
+      readonly fillNotional?: TokenAmount;
+    }
   | { readonly kind: "logged" }
   | { readonly kind: "skipped" };
 

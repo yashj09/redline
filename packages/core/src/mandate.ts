@@ -349,6 +349,17 @@ export class MandateClient {
     return this.contract.call("kill");
   }
 
+  buildUnwindOp(
+    callerAddress: AccountId,
+    pricesByMarket: ReadonlyMap<ContractId, Uint8Array>,
+  ): xdr.Operation {
+    // Soroban ScVal map entries must be sorted by key.
+    const entries = [...pricesByMarket.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([market, signed]) => new xdr.ScMapEntry({ key: scAddress(market), val: scBytes(signed) }));
+    return this.contract.call("unwind", scAddress(callerAddress), xdr.ScVal.scvMap(entries));
+  }
+
   buildSupplyIdleOp(pool: ContractId, amount: TokenAmount): xdr.Operation {
     return this.contract.call("supply_idle", scAddress(pool), scI128(amount));
   }
@@ -566,20 +577,6 @@ export class MandateClient {
     caller: Signer,
     pricesByMarket: ReadonlyMap<ContractId, Uint8Array>,
   ): Promise<TxSubmissionResult> {
-    // Soroban ScVal map entries must be sorted by key.
-    const sortedEntries = [...pricesByMarket.entries()]
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(
-        ([market, signed]) =>
-          new xdr.ScMapEntry({
-            key: scAddress(market),
-            val: scBytes(signed),
-          }),
-      );
-    const priceMap = xdr.ScVal.scvMap(sortedEntries);
-    return this.stellar.submitOperation(
-      caller,
-      this.contract.call("unwind", scAddress(caller.address), priceMap),
-    );
+    return this.stellar.submitOperation(caller, this.buildUnwindOp(caller.address, pricesByMarket));
   }
 }

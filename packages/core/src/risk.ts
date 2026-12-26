@@ -86,11 +86,19 @@ export function initRiskState(initialEquity: TokenAmount, now: UnixSeconds): Ris
 }
 
 /**
- * Shift HWM and day-start baselines by an owner deposit (+delta) or withdrawal (-delta)
- * so external cash flows are never mistaken for trading PnL or drawdown.
+ * Moves the baselines with an Owner deposit (+delta) or withdrawal (-delta), so it is neither profit nor loss.
+ * The daily loss is an amount and stays the same amount. Drawdown is a share of the high-water mark, so the mark
+ * scales with the equity. It rounds down, so that rounding can never trip the brake.
  */
-export function adjustRiskStateForCashFlow(state: RiskState, delta: TokenAmount): RiskState {
-  const nextHwm = state.highWaterMark + delta;
+export function adjustRiskStateForCashFlow(
+  state: RiskState,
+  equityBefore: TokenAmount,
+  delta: TokenAmount,
+): RiskState {
+  const nextHwm =
+    equityBefore > 0n
+      ? (state.highWaterMark * (equityBefore + delta)) / equityBefore
+      : state.highWaterMark + delta;
   const nextDayStart = state.dayStartEquity + delta;
   return {
     ...state,

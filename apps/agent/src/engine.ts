@@ -36,6 +36,7 @@ import {
   collateralValueUsdc,
   computeEquity,
   computePriceBound,
+  contractError,
   hedgeCoveragePct,
   createEphemeralSigner,
   assertTestnet,
@@ -77,8 +78,10 @@ import {
   readZenexPositions,
   saveRiskStateFile,
   stellarCliSigner,
+  toSubmittedOutcome,
   txExplorerUrl,
   unrealizedPnl,
+  withdrawableNow,
   type AccountId,
   type Bps,
   type ContractId,
@@ -189,6 +192,16 @@ export interface ForceOpenOrder {
   readonly leverageBps?: Bps;
 }
 
+interface StrangerUnwind {
+  readonly tx: TxRecord;
+  readonly reason: UnwindReason;
+  readonly stranger: AccountId;
+  readonly ownerBalanceBefore: TokenAmount;
+  readonly ownerBalanceAfter: TokenAmount;
+  readonly returnedToOwner: TokenAmount;
+  readonly bountyPaid: TokenAmount;
+}
+
 export interface AgentEngineOptions {
   readonly repoRoot: string;
   readonly runMode: "paper" | "live";
@@ -250,18 +263,13 @@ function computeStrategyHealth(
   mode: Mode,
   lifecycle: Lifecycle,
   positions: readonly PositionView[],
-  equity: TokenAmount,
-  armedAtEquity: TokenAmount | null,
+  { dailyLoss, drawdownBps }: UsageView,
   lossLimits: LossLimits,
   tick: PriceTick | null,
 ): StrategyHealth {
   if (lifecycle !== "Active") return "critical";
   if (positions.length === 0) return "flat";
   if (mode !== "Normal") return "critical";
-
-  const baseline = armedAtEquity ?? equity;
-  const loss = baseline > equity ? baseline - equity : 0n;
-  const drawdownBps = baseline > 0n ? Number((loss * 10_000n) / baseline) : 0;
 
   let worstMarginLossPct = 0;
   if (tick) {
@@ -278,14 +286,14 @@ function computeStrategyHealth(
 
   if (
     drawdownBps >= Math.floor(lossLimits.maxDrawdownBps * 0.8) ||
-    loss >= (lossLimits.maxDailyLoss * 8n) / 10n ||
+    dailyLoss >= (lossLimits.maxDailyLoss * 8n) / 10n ||
     worstMarginLossPct >= 50
   ) {
     return "critical";
   }
   if (
     drawdownBps >= Math.floor(lossLimits.maxDrawdownBps * 0.4) ||
-    loss >= (lossLimits.maxDailyLoss * 4n) / 10n ||
+    dailyLoss >= (lossLimits.maxDailyLoss * 4n) / 10n ||
     worstMarginLossPct >= 20
   ) {
     return "warning";
@@ -329,6 +337,7 @@ export class AgentEngine {
 
   private feedUnsub: (() => void) | null = null;
   private stateTimer: ReturnType<typeof setInterval> | null = null;
+  private ownerActionsRunning = 0;
   private stopPaperLedger: (() => void) | null = null;
   private demoMandateId: ContractId | null = null;
   private demoStarting: Promise<ContractId> | null = null;
@@ -447,7 +456,7 @@ export class AgentEngine {
     if (this.runMode === "live") {
       await this.refreshLiveState();
       this.stateTimer = setInterval(() => {
-        if (!this.liveState.busy) void this.refreshLiveState();
+        if (!this.liveState.busy && this.ownerActionsRunning === 0) void this.refreshLiveState();
       }, this.pollStateMs);
     } else {
       this.stopPaperLedger = this.clock.every(PAPER_LEDGER_MS, () => this.advancePaperLedger());
@@ -604,14 +613,29 @@ export class AgentEngine {
   }
 
   private computePaperUnwindable(entry: ManagedMandate): UnwindReason | null {
-    const lc = entry.simAdapter?.lifecycle ?? entry.mandate.lifecycle;
-    if (lc === "Unwound") return null;
-    if (lc === "Killed") return "Killed";
+    const { lifecycle } = entry.mandate;
+    if (lifecycle === "Unwound") return null;
+    if (lifecycle === "Killed") return "Killed";
     if (this.currentLedger >= entry.mandate.limits.expiresAtLedger) return "Expired";
     if (this.currentLedger > entry.mandate.lastHeartbeatLedger + entry.mandate.limits.heartbeatLedgers) {
       return "HeartbeatLapsed";
     }
     return null;
+  }
+
+  /** Copies the practice Mandate in one step, so that no state shows a trade's money without its position. */
+  private syncPaper(entry: ManagedMandate, adapter: SimulatedVenueAdapter): void {
+    entry.idleBalance = adapter.idleBalance;
+    entry.idleSupplies = adapter.idleSupplies;
+    entry.loan = adapter.loan;
+    entry.positions = adapter.held;
+    entry.mandate = { ...entry.mandate, mode: adapter.mode, lifecycle: adapter.lifecycle };
+    entry.unwindable = this.computePaperUnwindable(entry);
+  }
+
+  private async refreshEntry(entry: ManagedMandate): Promise<void> {
+    if (entry.simAdapter) this.syncPaper(entry, entry.simAdapter);
+    else await this.refreshLiveState();
   }
 
   async refreshLiveState(): Promise<void> {
@@ -720,6 +744,15 @@ export class AgentEngine {
     return defaultRiskStatePath(defaultDecisionsPath(this.repoRoot, mandateId));
   }
 
+  private equityOf({ idleBalance, idleSupplies, loan, positions }: ManagedMandate): TokenAmount {
+    if (this.latestTick) return computeEquity(idleBalance, positions, this.latestTick, { idleSupplies, loan });
+    return parseTokenAmount(
+      idleBalance +
+        idleSupplies.reduce((sum, s) => sum + s.amount, 0n) +
+        positions.reduce((sum, p) => sum + p.margin, 0n),
+    );
+  }
+
   /** The runner's own loss figures at the latest price. An unwound Mandate has nothing at risk. */
   private measureUsage(entry: ManagedMandate, equity: TokenAmount): UsageView {
     const inMarket = entry.positions.reduce((sum, p) => sum + p.notional, 0n);
@@ -773,7 +806,7 @@ export class AgentEngine {
     });
   }
 
-  private buildLendingView(entry: ManagedMandate, idle: TokenAmount): LendingView {
+  private buildLendingView(entry: ManagedMandate): LendingView {
     const allowedPools = entry.mandate.limits.venues
       .filter((v): v is Extract<Venue, { kind: "lending" }> => v.kind === "lending")
       .map((v) => ({ id: v.pool, name: blendPoolName(v.pool) }));
@@ -820,7 +853,7 @@ export class AgentEngine {
       refinancerEnabled: enabled && Boolean(refinancerVenue),
       allowedPools,
       refinancer: refinancerVenue?.receiver ?? null,
-      liquidUsdc: idle,
+      liquidUsdc: entry.idleBalance,
       idleSupplies,
       totalIdleSupplied,
       loan,
@@ -830,21 +863,9 @@ export class AgentEngine {
   getState(): ConsoleState {
     const strategies: StrategyRow[] = [];
     for (const entry of this.mandates.values()) {
-      const adapter = entry.simAdapter;
-      const mode = adapter ? adapter.mode : entry.mandate.mode;
-      const lifecycle = adapter ? adapter.lifecycle : entry.mandate.lifecycle;
-      const idle = adapter ? adapter.idleBalance : entry.idleBalance;
-      const idleSupplies = adapter ? adapter.idleSupplies : entry.idleSupplies;
-      const loan = adapter ? adapter.loan : entry.loan;
-      const unwindable = adapter ? this.computePaperUnwindable(entry) : entry.unwindable;
-
-      const equity = this.latestTick
-        ? computeEquity(idle, entry.positions, this.latestTick, { idleSupplies, loan })
-        : parseTokenAmount(
-            idle +
-              idleSupplies.reduce((acc, s) => acc + s.amount, 0n) +
-              entry.positions.reduce((acc, p) => acc + p.margin, 0n),
-          );
+      const { mode, lifecycle } = entry.mandate;
+      const equity = this.equityOf(entry);
+      const usage = this.measureUsage(entry, equity);
       const pnl =
         entry.config.armedAtEquity !== null
           ? parseTokenAmount(equity - entry.config.armedAtEquity)
@@ -868,8 +889,7 @@ export class AgentEngine {
         mode,
         lifecycle,
         entry.positions,
-        equity,
-        entry.config.armedAtEquity,
+        usage,
         entry.config.lossLimits,
         this.latestTick,
       );
@@ -881,9 +901,10 @@ export class AgentEngine {
         runMode: entry.config.runMode,
         mode,
         lifecycle,
-        unwindable,
+        unwindable: entry.unwindable,
         equity,
         pnl,
+        withdrawable: withdrawableNow(lifecycle, entry.idleBalance, entry.positions),
         position,
         health,
         limits: {
@@ -896,7 +917,7 @@ export class AgentEngine {
           expiresAtLedger: entry.mandate.limits.expiresAtLedger,
           unwindBounty: entry.mandate.limits.unwindBounty,
         },
-        usage: this.measureUsage(entry, equity),
+        usage,
         heartbeat: {
           lastLedger: entry.mandate.lastHeartbeatLedger,
           currentLedger: this.currentLedger,
@@ -907,7 +928,7 @@ export class AgentEngine {
         agentRunning: entry.runner !== null,
         agentStatus: entry.runner !== null ? "running" : entry.agentError ? "errored" : "stopped",
         agentError: entry.agentError,
-        lending: this.buildLendingView(entry, idle),
+        lending: this.buildLendingView(entry),
       });
     }
 
@@ -1160,10 +1181,12 @@ export class AgentEngine {
     await this.refreshLiveState();
   }
 
-  private async onDepositConfirmed(mandateId: ContractId, amount: TokenAmount): Promise<void> {
-    const entry = this.mandates.get(mandateId);
-    if (!entry) return;
-
+  /**
+   * Books money the Owner put in or took out, so that it is neither profit nor loss. The entry must still hold the
+   * balance from before the transfer.
+   */
+  private async onCashFlow(entry: ManagedMandate, amount: TokenAmount): Promise<void> {
+    const equityBefore = this.equityOf(entry);
     if (entry.config.armedAtEquity !== null) {
       entry.config = {
         ...entry.config,
@@ -1173,46 +1196,36 @@ export class AgentEngine {
     }
 
     if (entry.runner) {
-      entry.runner.recordCashFlow(amount);
+      entry.runner.recordCashFlow(equityBefore, amount);
     } else {
-      const riskPath = this.riskStatePath(mandateId);
+      const riskPath = this.riskStatePath(entry.config.mandateId);
       const existing = loadRiskStateFile(riskPath);
       if (existing) {
-        saveRiskStateFile(riskPath, adjustRiskStateForCashFlow(existing, amount));
+        saveRiskStateFile(riskPath, adjustRiskStateForCashFlow(existing, equityBefore, amount));
       }
     }
 
-    if (this.runMode === "live") {
-      await this.refreshLiveState();
-    } else {
-      this.emitState();
-    }
+    await this.refreshEntry(entry);
+    this.emitState();
   }
 
-  /** The money left the Mandate, but only the difference from what was armed is a loss. */
-  private onUnwound(mandateId: ContractId, returned: TokenAmount, bounty: TokenAmount): Promise<void> {
-    return this.onDepositConfirmed(mandateId, parseTokenAmount(-(returned + bounty)));
+  /** The money left the Mandate, but only the difference from what was armed is a loss. The Agent has no work left. */
+  private async onUnwound(entry: ManagedMandate, paidOut: TokenAmount): Promise<void> {
+    const loanClosed = entry.loan && !(await entry.client?.loan());
+    const collateral =
+      loanClosed && this.latestTick ? collateralValueUsdc(entry.loan!.collateralAmount, this.latestTick.price) : 0n;
+    await this.onCashFlow(entry, parseTokenAmount(-(paidOut + collateral)));
+    await this.stopAgent(entry.config.mandateId);
   }
 
   private async onSetModeConfirmed(mandateId: ContractId, to: Mode): Promise<void> {
     const entry = this.mandates.get(mandateId);
     if (!entry) return;
 
-    if (this.runMode === "live") {
-      await this.refreshLiveState();
-    }
+    await this.refreshEntry(entry);
 
     if (to === "Normal") {
-      const idle = entry.simAdapter ? entry.simAdapter.idleBalance : entry.idleBalance;
-      const idleSupplies = entry.simAdapter ? entry.simAdapter.idleSupplies : entry.idleSupplies;
-      const loan = entry.simAdapter ? entry.simAdapter.loan : entry.loan;
-      const equity = this.latestTick
-        ? computeEquity(idle, entry.positions, this.latestTick, { idleSupplies, loan })
-        : parseTokenAmount(
-            idle +
-              idleSupplies.reduce((a, s) => a + s.amount, 0n) +
-              entry.positions.reduce((a, p) => a + p.margin, 0n),
-          );
+      const equity = this.equityOf(entry);
       entry.config = {
         ...entry.config,
         armedAtEquity: equity,
@@ -1242,12 +1255,18 @@ export class AgentEngine {
       }
     }
 
-    if (this.runMode === "paper") {
-      return this.executePaperOwnerAction(action);
+    const mandateId = "mandateId" in action ? action.mandateId : undefined;
+    if (mandateId && this.requireMandate(mandateId).mandate.owner !== this.owner.address) {
+      throw new StrategyConflict("This Mandate belongs to another Owner. Connect that account first.");
     }
+    return this.withTicksHeld(mandateId, () =>
+      this.runMode === "paper" ? this.executePaperOwnerAction(action) : this.executeLiveOwnerAction(action),
+    );
+  }
 
+  private async executeLiveOwnerAction(action: OwnerAction): Promise<OwnerActionResult> {
     const stellar = this.stellar!;
-    const owner = this.owner;
+    const owner = this.owner!;
     const wasmHash = this.deployment.mandate?.wasmHash;
     if (!wasmHash) {
       throw new Error("deployments/testnet.json is missing mandate.wasmHash");
@@ -1281,9 +1300,19 @@ export class AgentEngine {
           op: entry.client!.buildDepositOp(a.amount),
           label: `deposit ${(Number(a.amount) / 1e7).toFixed(2)} USDC`,
           mandateId: a.mandateId,
-          onConfirmed: async () => {
-            await this.onDepositConfirmed(a.mandateId, a.amount);
-          },
+          onConfirmed: () => this.onCashFlow(entry, a.amount),
+        };
+      },
+      withdraw: async (a) => {
+        const entry = this.requireMandate(a.mandateId);
+        await this.refreshLiveState();
+        const { mandate, idleBalance, positions } = entry;
+        const amount = a.amount === "all" ? withdrawableNow(mandate.lifecycle, idleBalance, positions) : a.amount;
+        return {
+          op: entry.client!.buildWithdrawOp(amount),
+          label: `withdraw ${(Number(amount) / 1e7).toFixed(2)} USDC`,
+          mandateId: a.mandateId,
+          onConfirmed: () => this.onCashFlow(entry, parseTokenAmount(-amount)),
         };
       },
       "set-mode": (a, ctx) => {
@@ -1308,6 +1337,20 @@ export class AgentEngine {
           },
         };
       },
+      unwind: async (a, ctx) => {
+        const entry = this.requireMandate(a.mandateId);
+        const { token } = entry.mandate;
+        const before = await stellar.tokenBalance(token, ctx.ownerAddress);
+        return {
+          op: entry.client!.buildUnwindOp(ctx.ownerAddress, await this.signUnwindPrices()),
+          label: "owner unwind()",
+          mandateId: a.mandateId,
+          onConfirmed: async () => {
+            const after = await stellar.tokenBalance(token, ctx.ownerAddress);
+            await this.onUnwound(entry, parseTokenAmount(after - before));
+          },
+        };
+      },
       "open-loan": (a) => {
         const entry = this.requireMandate(a.mandateId);
         return {
@@ -1322,7 +1365,7 @@ export class AgentEngine {
           onConfirmed: async () => {
             if (this.latestTick) {
               const cashFlow = collateralValueUsdc(a.collateralAmount, this.latestTick.price);
-              await this.onDepositConfirmed(a.mandateId, cashFlow);
+              await this.onCashFlow(entry, cashFlow);
             } else {
               await this.refreshLiveState();
             }
@@ -1340,7 +1383,7 @@ export class AgentEngine {
             if (priorLoan && this.latestTick) {
               const collatVal = collateralValueUsdc(priorLoan.collateralAmount, this.latestTick.price);
               const netCashFlow = parseTokenAmount(a.topUp - collatVal);
-              await this.onDepositConfirmed(a.mandateId, netCashFlow);
+              await this.onCashFlow(entry, netCashFlow);
             } else {
               await this.refreshLiveState();
             }
@@ -1385,17 +1428,18 @@ export class AgentEngine {
           label: `adopt_loan ${blendPoolName(a.fromPool)} -> ${blendPoolName(a.toPool)}`,
           mandateId: a.mandateId,
           onConfirmed: async () => {
-            await this.refreshLiveState();
-            if (entry.loan && this.latestTick) {
-              const cashFlow = computeAdoptCashFlow(entry.loan, surplus, this.latestTick.price);
-              await this.onDepositConfirmed(a.mandateId, cashFlow);
+            const loan = await readMandateLoanSnapshot(stellar, entry.client!, entry.mandate.token, this.clock.now());
+            if (loan && this.latestTick) {
+              await this.onCashFlow(entry, computeAdoptCashFlow(loan, surplus, this.latestTick.price));
+            } else {
+              await this.refreshLiveState();
             }
           },
         };
       },
     };
 
-    const dispatch = () => dispatchOwnerAction(
+    return dispatchOwnerAction(
       owner.kind,
       action,
       builders,
@@ -1425,12 +1469,17 @@ export class AgentEngine {
         },
       },
     );
-    return this.withTicksHeld("mandateId" in action ? action.mandateId : undefined, dispatch);
   }
 
-  private withTicksHeld<T>(mandateId: ContractId | undefined, fn: () => Promise<T>): Promise<T> {
+  /** While money moves, neither the Agent nor the state poll may see the new balance before it is booked. */
+  private async withTicksHeld<T>(mandateId: ContractId | undefined, fn: () => Promise<T>): Promise<T> {
     const runner = mandateId ? this.mandates.get(mandateId)?.runner : null;
-    return runner ? runner.withTicksHeld(fn) : fn();
+    this.ownerActionsRunning += 1;
+    try {
+      return await (runner ? runner.withTicksHeld(fn) : fn());
+    } finally {
+      this.ownerActionsRunning -= 1;
+    }
   }
 
   async submitWalletSignedXdr(
@@ -1530,78 +1579,53 @@ export class AgentEngine {
           heartbeatController: null,
           agentError: null,
         });
-        const hash = syntheticPaperHash(`paper-deploy-${mandateId}`);
-        const tx: TxRecord = {
-          at: this.clock.now(),
-          mandateId,
-          label: "[paper] deploy Mandate",
-          hash,
-          status: "SUCCESS",
-          explorerUrl: null,
-        };
-        this.recordTx(tx);
+        const tx = this.recordPaperTx(mandateId, "deploy Mandate");
         this.emitState();
         return { status: "submitted", tx, mandateId };
       }
       case "deposit": {
         const entry = this.requireMandate(action.mandateId);
-        const adapter = entry.simAdapter!;
-        if (this.ownerUsdcBalance !== null && action.amount > this.ownerUsdcBalance) {
+        if (action.amount > this.paperBalance()) {
           throw new Error("Insufficient paper owner USDC balance");
         }
-        adapter.deposit(action.amount);
-        entry.idleBalance = adapter.idleBalance;
-        if (this.ownerUsdcBalance !== null) {
-          this.ownerUsdcBalance = parseTokenAmount(this.ownerUsdcBalance - action.amount);
-        }
-        const hash = syntheticPaperHash(`paper-deposit-${action.mandateId}`);
-        const tx: TxRecord = {
-          at: this.clock.now(),
-          mandateId: action.mandateId,
-          label: `[paper] deposit ${(Number(action.amount) / 1e7).toFixed(2)} USDC`,
-          hash,
-          status: "SUCCESS",
-          explorerUrl: null,
-        };
-        this.recordTx(tx);
-        await this.onDepositConfirmed(action.mandateId, action.amount);
+        entry.simAdapter!.deposit(action.amount);
+        this.payPaperOwner(-action.amount);
+        const tx = this.recordPaperTx(action.mandateId, `deposit ${(Number(action.amount) / 1e7).toFixed(2)} USDC`);
+        await this.onCashFlow(entry, action.amount);
+        return { status: "submitted", tx, mandateId: action.mandateId };
+      }
+      case "withdraw": {
+        const entry = this.requireMandate(action.mandateId);
+        const { mandate, idleBalance, positions } = entry;
+        const amount =
+          action.amount === "all" ? withdrawableNow(mandate.lifecycle, idleBalance, positions) : action.amount;
+        entry.simAdapter!.withdraw(amount);
+        this.payPaperOwner(amount);
+        const tx = this.recordPaperTx(action.mandateId, `withdraw ${(Number(amount) / 1e7).toFixed(2)} USDC`);
+        await this.onCashFlow(entry, parseTokenAmount(-amount));
         return { status: "submitted", tx, mandateId: action.mandateId };
       }
       case "set-mode": {
-        const entry = this.requireMandate(action.mandateId);
-        const adapter = entry.simAdapter!;
-        adapter.setOwnerMode(action.to);
-        entry.mandate = { ...entry.mandate, mode: adapter.mode };
-        const hash = syntheticPaperHash(`paper-set-mode-${action.mandateId}-${action.to}`);
-        const tx: TxRecord = {
-          at: this.clock.now(),
-          mandateId: action.mandateId,
-          label: `[paper] owner set_mode(${action.to})`,
-          hash,
-          status: "SUCCESS",
-          explorerUrl: null,
-        };
-        this.recordTx(tx);
+        this.requireMandate(action.mandateId).simAdapter!.setOwnerMode(action.to);
+        const tx = this.recordPaperTx(action.mandateId, `owner set_mode(${action.to})`);
         await this.onSetModeConfirmed(action.mandateId, action.to);
         return { status: "submitted", tx, mandateId: action.mandateId };
       }
       case "kill": {
         const entry = this.requireMandate(action.mandateId);
-        const adapter = entry.simAdapter!;
-        adapter.kill();
-        entry.mandate = { ...entry.mandate, lifecycle: adapter.lifecycle, mode: adapter.mode };
-        entry.unwindable = this.computePaperUnwindable(entry);
-        const hash = syntheticPaperHash(`paper-kill-${action.mandateId}`);
-        const tx: TxRecord = {
-          at: this.clock.now(),
-          mandateId: action.mandateId,
-          label: "[paper] owner kill()",
-          hash,
-          status: "SUCCESS",
-          explorerUrl: null,
-        };
-        this.recordTx(tx);
+        entry.simAdapter!.kill();
+        const tx = this.recordPaperTx(action.mandateId, "owner kill()");
+        this.syncPaper(entry, entry.simAdapter!);
         this.emitState();
+        return { status: "submitted", tx, mandateId: action.mandateId };
+      }
+      case "unwind": {
+        const entry = this.requireMandate(action.mandateId);
+        const { returnedToOwner, bountyPaid } = await this.unwindPaper(entry);
+        const paidOut = parseTokenAmount(returnedToOwner + bountyPaid);
+        this.payPaperOwner(paidOut);
+        const tx = this.recordPaperTx(action.mandateId, "owner unwind()");
+        await this.onUnwound(entry, paidOut);
         return { status: "submitted", tx, mandateId: action.mandateId };
       }
       case "open-loan":
@@ -1612,6 +1636,37 @@ export class AgentEngine {
           `Lending action '${action.kind}' is only available in live mode with Blend testnet venues`,
         );
     }
+  }
+
+  private paperBalance(): TokenAmount {
+    return this.ownerUsdcBalance ?? parseTokenAmount(0n);
+  }
+
+  private payPaperOwner(amount: bigint): void {
+    this.ownerUsdcBalance = parseTokenAmount(this.paperBalance() + amount);
+  }
+
+  private recordPaperTx(mandateId: ContractId, label: string, error?: string): TxRecord {
+    const tx: TxRecord = {
+      at: this.clock.now(),
+      mandateId,
+      label: `[paper] ${label}`,
+      hash: syntheticPaperHash(`${label}:${mandateId}`),
+      status: error ? "FAILED" : "SUCCESS",
+      ...(error ? { error } : {}),
+      explorerUrl: null,
+    };
+    this.recordTx(tx);
+    return tx;
+  }
+
+  private async unwindPaper(
+    entry: ManagedMandate,
+  ): Promise<{ reason: UnwindReason; returnedToOwner: TokenAmount; bountyPaid: TokenAmount }> {
+    const reason = entry.unwindable;
+    if (!reason) throw contractError(11);
+    const payout = entry.simAdapter!.unwind(await this.currentTick(), entry.mandate.limits.unwindBounty);
+    return { reason, ...payout };
   }
 
   async getAdoptPlan(mandateId: ContractId): Promise<AdoptPlanResponseView> {
@@ -2019,16 +2074,7 @@ export class AgentEngine {
 
   private handleDecision(entry: ManagedMandate, decision: Decision): void {
     if (entry.simAdapter) {
-      entry.idleBalance = entry.simAdapter.idleBalance;
-      entry.mandate = {
-        ...entry.mandate,
-        mode: entry.simAdapter.mode,
-        lifecycle: entry.simAdapter.lifecycle,
-      };
-      void entry.simAdapter.positions(entry.config.mandateId).then((pos) => {
-        entry.positions = pos;
-        this.emitState();
-      });
+      this.syncPaper(entry, entry.simAdapter);
     } else if (decision.outcome.kind === "submitted") {
       this.recordTx({
         at: decision.at,
@@ -2093,35 +2139,13 @@ export class AgentEngine {
         if (!(err instanceof SimulationError)) throw err;
         refusal = err;
       }
-      entry.idleBalance = adapter.idleBalance;
-      entry.positions = await adapter.positions(mandateId);
-      const hash = syntheticPaperHash(`paper-force-open-${mandateId}`);
-      const tx: TxRecord = {
-        at: this.clock.now(),
-        mandateId,
-        label: "[paper] force_open (unchecked)",
-        hash,
-        status: refusal ? "FAILED" : "SUCCESS",
-        ...(refusal ? { error: refusal.message } : {}),
-        explorerUrl: null,
-      };
-      this.recordTx(tx);
+      this.syncPaper(entry, adapter);
+      const tx = this.recordPaperTx(mandateId, "force_open (unchecked)", refusal?.message);
       this.emitState();
       return { tx, contractErrorCode: refusal?.contractErrorCode ?? null };
     }
 
-    const stellar = this.stellar!;
-    const { signed, closeTime } = await stellar.buildSignedPriceReport(
-      tick,
-      this.reportSignerSeed!,
-    );
-    this.latestReport = {
-      market: this.venue.market,
-      signedHex: Buffer.from(signed).toString("hex"),
-      observedAt: closeTime,
-      savedAt: this.clock.now(),
-    };
-
+    const { signedHex } = await this.signReport(tick);
     const priceBound = computePriceBound("open", "long", tick);
     const res = await entry.client!.openUnchecked(this.agentSigner!, {
       market: this.venue.market,
@@ -2129,7 +2153,7 @@ export class AgentEngine {
       notional,
       margin,
       priceBound,
-      signedPrice: signed,
+      signedPrice: Buffer.from(signedHex, "hex"),
     });
 
     const tx: TxRecord = {
@@ -2172,12 +2196,7 @@ export class AgentEngine {
       },
       rationale: "operator triggered unchecked force-open (bypassing off-chain verdict)",
       verdict: { kind: "allowed" },
-      outcome: {
-        kind: "submitted",
-        txHash: res.txHash,
-        status: res.status,
-        ...(res.error ? { error: res.error } : {}),
-      },
+      outcome: toSubmittedOutcome(this.venue.market, res),
     };
     sink.append(decision);
     const withExplanation = this.attachExplanation(decision);
@@ -2202,71 +2221,45 @@ export class AgentEngine {
     ) {
       return this.latestReport;
     }
-    const tick = await this.currentTick();
-    const { signed, closeTime: reportTime } = await this.stellar.buildSignedPriceReport(
-      tick,
-      this.reportSignerSeed,
-    );
+    return this.signReport(await this.currentTick());
+  }
+
+  private async signReport(tick: PriceTick): Promise<SignedReportRecord> {
+    const { signed, closeTime } = await this.stellar!.buildSignedPriceReport(tick, this.reportSignerSeed!);
     this.latestReport = {
       market: this.venue.market,
       signedHex: Buffer.from(signed).toString("hex"),
-      observedAt: reportTime,
+      observedAt: closeTime,
       savedAt: this.clock.now(),
     };
     return this.latestReport;
   }
 
-  async unwindAsStranger(mandateId: ContractId): Promise<{
-    tx: TxRecord;
-    reason: UnwindReason;
-    stranger: AccountId;
-    ownerBalanceBefore: TokenAmount;
-    ownerBalanceAfter: TokenAmount;
-    returnedToOwner: TokenAmount;
-    bountyPaid: TokenAmount;
-  }> {
+  /** Freshly signed, because an Owner's wallet may take most of a minute to answer. */
+  private async signUnwindPrices(): Promise<ReadonlyMap<ContractId, Uint8Array>> {
+    const { market, signedHex } = await this.signReport(await this.currentTick());
+    return new Map([[market, Buffer.from(signedHex, "hex")]]);
+  }
+
+  async unwindAsStranger(mandateId: ContractId): Promise<StrangerUnwind> {
+    return this.withTicksHeld(mandateId, () => this.unwindBy(createEphemeralSigner(), mandateId));
+  }
+
+  private async unwindBy(stranger: Signer, mandateId: ContractId): Promise<StrangerUnwind> {
     const entry = this.requireMandate(mandateId);
 
     if (this.runMode === "paper") {
-      const reason = this.computePaperUnwindable(entry);
-      if (!reason) {
-        throw new Error(`Paper Mandate ${mandateId} is not unwindable yet`);
-      }
-      const stranger = createEphemeralSigner();
-      const ownerBefore = this.ownerUsdcBalance ?? parseTokenAmount(0n);
-      const tick = await this.currentTick();
-      const { bountyPaid, returnedToOwner } = entry.simAdapter!.unwind(
-        tick,
-        entry.mandate.limits.unwindBounty,
-      );
-      entry.idleBalance = entry.simAdapter!.idleBalance;
-      entry.positions = [];
-      entry.mandate = {
-        ...entry.mandate,
-        lifecycle: entry.simAdapter!.lifecycle,
-        mode: entry.simAdapter!.mode,
-      };
-      entry.unwindable = null;
-      const ownerAfter = parseTokenAmount(ownerBefore + returnedToOwner);
-      this.ownerUsdcBalance = ownerAfter;
-
-      const hash = syntheticPaperHash(`paper-unwind-${mandateId}`);
-      const tx: TxRecord = {
-        at: this.clock.now(),
-        mandateId,
-        label: "[paper] unwind (stranger)",
-        hash,
-        status: "SUCCESS",
-        explorerUrl: null,
-      };
-      this.recordTx(tx);
-      await this.onUnwound(mandateId, returnedToOwner, bountyPaid);
+      const ownerBalanceBefore = this.paperBalance();
+      const { reason, returnedToOwner, bountyPaid } = await this.unwindPaper(entry);
+      this.payPaperOwner(returnedToOwner);
+      const tx = this.recordPaperTx(mandateId, "unwind (stranger)");
+      await this.onUnwound(entry, parseTokenAmount(returnedToOwner + bountyPaid));
       return {
         tx,
         reason,
         stranger: stranger.address,
-        ownerBalanceBefore: ownerBefore,
-        ownerBalanceAfter: ownerAfter,
+        ownerBalanceBefore,
+        ownerBalanceAfter: this.paperBalance(),
         returnedToOwner,
         bountyPaid,
       };
@@ -2281,7 +2274,6 @@ export class AgentEngine {
       );
     }
 
-    const stranger = createEphemeralSigner();
     await fundFriendbot(stranger.address);
     const trustRes = await stellar.ensureTrustline(stranger, TESTNET_USDC_ASSET);
     if (trustRes.status !== "SUCCESS") {
@@ -2298,39 +2290,12 @@ export class AgentEngine {
       explorerUrl: txExplorerUrl(trustRes.txHash),
     });
 
-    const { closeTime } = await stellar.latestLedger();
-    const priceMap = new Map<ContractId, Uint8Array>();
-    for (const v of mandate.limits.venues) {
-      if (v.kind !== "perp") continue;
-      if (
-        this.latestReport &&
-        this.latestReport.market === v.market &&
-        closeTime - this.latestReport.observedAt <= 55 &&
-        this.latestReport.observedAt <= closeTime + 10
-      ) {
-        priceMap.set(v.market, Uint8Array.from(Buffer.from(this.latestReport.signedHex, "hex")));
-      } else {
-        const tick = await this.currentTick();
-        const { signed, closeTime: reportTime } = await stellar.buildSignedPriceReport(
-          tick,
-          this.reportSignerSeed!,
-        );
-        this.latestReport = {
-          market: v.market,
-          signedHex: Buffer.from(signed).toString("hex"),
-          observedAt: reportTime,
-          savedAt: this.clock.now(),
-        };
-        priceMap.set(v.market, signed);
-      }
-    }
-
     const [ownerBefore, strangerBefore] = await Promise.all([
       stellar.tokenBalance(mandate.token, mandate.owner),
       stellar.tokenBalance(mandate.token, stranger.address),
     ]);
 
-    const unwindRes = await client.unwind(stranger, priceMap);
+    const unwindRes = await client.unwind(stranger, await this.signUnwindPrices());
     const tx: TxRecord = {
       at: this.clock.now(),
       mandateId,
@@ -2357,7 +2322,7 @@ export class AgentEngine {
         : ownerAfter - ownerBefore,
     );
 
-    await this.onUnwound(mandateId, returnedToOwner, bountyPaid);
+    await this.onUnwound(entry, parseTokenAmount(returnedToOwner + bountyPaid));
     return {
       tx,
       reason,

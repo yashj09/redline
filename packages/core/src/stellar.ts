@@ -78,9 +78,39 @@ export const ZENEX_ERROR_NAMES: Readonly<Record<number, string>> = {
   741: "PriceBoundExceeded",
 };
 
+/** Codes from Stellar's built-in token contract. They reuse the Mandate's numbers with other meanings. */
+const TOKEN_ERROR_NAMES: Readonly<Record<number, string>> = {
+  10: "not enough balance",
+  11: "account is not authorized",
+  13: "no trustline",
+};
+
+const TOKEN_CONTRACTS: ReadonlySet<string> = new Set(
+  [TESTNET_USDC_ASSET, Asset.native()].map((asset) => asset.contractId(Networks.TESTNET)),
+);
+
 export function formatContractError(code: number): string {
   const name = MANDATE_ERROR_NAMES[code] ?? ZENEX_ERROR_NAMES[code];
   return name ? `#${code} ${name}` : `#${code}`;
+}
+
+function formatTokenError(code: number): string {
+  return `token contract #${code}: ${TOKEN_ERROR_NAMES[code] ?? "transfer refused"}`;
+}
+
+/**
+ * The code raised by the token contract, or null when another contract raised the error.
+ * A caller re-raises the error of the contract it called, so the first error event is the origin.
+ */
+export function tokenErrorCode(events: readonly xdr.DiagnosticEvent[]): number | null {
+  for (const { event } of events) {
+    const [topic, error] = event.body.value.topics;
+    if (topic?.type !== "scvSymbol" || topic.value.toString() !== "error") continue;
+    if (error?.type !== "scvError" || error.value.type !== "sceContract") return null;
+    const raisedBy = event.contractId?.toJson();
+    return typeof raisedBy === "string" && TOKEN_CONTRACTS.has(raisedBy) ? error.value.value : null;
+  }
+  return null;
 }
 
 export function extractContractErrorCode(message: string): number | null {
@@ -95,10 +125,12 @@ export function decodeDiagnosticContractError(diagEventsXdr: readonly string[]):
   details: string[];
 } {
   const details: string[] = [];
+  const events: xdr.DiagnosticEvent[] = [];
   let contractErrorCode: number | null = null;
   for (const b64 of diagEventsXdr) {
     try {
       const diag = xdr.DiagnosticEvent.fromXDR(b64, "base64");
+      events.push(diag);
       const body = diag.event.body.value;
       const topics = body.topics;
       const firstTopic = topics[0];
@@ -125,19 +157,31 @@ export function decodeDiagnosticContractError(diagEventsXdr: readonly string[]):
       // Ignore unparseable diagnostic events.
     }
   }
+  const tokenCode = tokenErrorCode(events);
+  if (tokenCode !== null) return { contractErrorCode: null, details: [formatTokenError(tokenCode)] };
   return { contractErrorCode, details };
 }
 
 export class SimulationError extends Error {
+  /** A Mandate or venue code. Null when the token contract refused: see `tokenErrorCode`. */
   readonly contractErrorCode: number | null;
+  readonly tokenErrorCode: number | null;
   readonly rawSimulationError: string;
 
-  constructor(message: string, rawSimulationError: string) {
+  constructor(message: string, rawSimulationError: string, tokenCode: number | null = null) {
     super(message);
     this.name = "SimulationError";
     this.rawSimulationError = rawSimulationError;
-    this.contractErrorCode = extractContractErrorCode(rawSimulationError);
+    this.tokenErrorCode = tokenCode;
+    this.contractErrorCode = tokenCode === null ? extractContractErrorCode(rawSimulationError) : null;
   }
+}
+
+function simulationFailure(what: string, sim: rpc.Api.SimulateTransactionErrorResponse): SimulationError {
+  const tokenCode = tokenErrorCode(sim.events);
+  const code = extractContractErrorCode(sim.error);
+  const named = tokenCode !== null ? formatTokenError(tokenCode) : code !== null ? formatContractError(code) : null;
+  return new SimulationError(`${what} failed${named ? ` (${named})` : ""}: ${sim.error}`, sim.error, tokenCode);
 }
 
 export class RpcHttpError extends Error {
@@ -259,6 +303,7 @@ export interface TxSubmissionResult {
   readonly status: "SUCCESS" | "FAILED";
   readonly ledger?: LedgerSeq;
   readonly returnValue?: unknown;
+  readonly events?: readonly xdr.ContractEvent[];
   readonly contractErrorCode?: number;
   readonly error?: string;
 }
@@ -354,9 +399,7 @@ export class StellarClient {
       .build();
     const sim = await this.server.simulateTransaction(tx);
     if (rpc.Api.isSimulationError(sim)) {
-      const code = extractContractErrorCode(sim.error);
-      const suffix = code !== null ? ` (${formatContractError(code)})` : "";
-      throw new SimulationError(`Simulate ${contractId}.${method} failed${suffix}: ${sim.error}`, sim.error);
+      throw simulationFailure(`Simulate ${contractId}.${method}`, sim);
     }
     if (!sim.result) {
       throw new Error(`Simulate ${contractId}.${method} returned no result`);
@@ -428,9 +471,7 @@ export class StellarClient {
       } else {
         const sim = await this.server.simulateTransaction(built);
         if (rpc.Api.isSimulationError(sim)) {
-          const code = extractContractErrorCode(sim.error);
-          const suffix = code !== null ? ` (${formatContractError(code)})` : "";
-          throw new SimulationError(`Transaction simulation failed${suffix}: ${sim.error}`, sim.error);
+          throw simulationFailure("Transaction simulation", sim);
         }
         prepared = rpc.assembleTransaction(built, sim).build() as Transaction;
       }
@@ -479,6 +520,7 @@ export class StellarClient {
         status: "SUCCESS",
         ledger,
         returnValue,
+        events: polled.events.contractEventsXdr.flat(),
       };
     }
 
@@ -518,9 +560,7 @@ export class StellarClient {
     }
     const sim = await this.server.simulateTransaction(built);
     if (rpc.Api.isSimulationError(sim)) {
-      const code = extractContractErrorCode(sim.error);
-      const suffix = code !== null ? ` (${formatContractError(code)})` : "";
-      throw new SimulationError(`Transaction simulation failed${suffix}: ${sim.error}`, sim.error);
+      throw simulationFailure("Transaction simulation", sim);
     }
     const prepared = rpc.assembleTransaction(built, sim).build() as Transaction;
     return prepared.toXDR();

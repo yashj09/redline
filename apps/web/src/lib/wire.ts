@@ -222,6 +222,8 @@ export interface StrategyRow {
   readonly unwindable: UnwindReason | null;
   readonly equity: TokenAmount;
   readonly pnl: TokenAmount;
+  /** Cash the Owner can take out now. The rest of `equity` is in the market, lent out or kept for closing fees. */
+  readonly withdrawable: TokenAmount;
   readonly position: PositionRow | null;
   readonly health: StrategyHealth;
   readonly limits: LimitsView;
@@ -280,6 +282,13 @@ export interface ConsoleMeta {
   readonly ai: ConsoleAiMeta;
 }
 
+/** What a trade really did. An `open` puts `notional` on `side`, and a `reduce` takes it off. */
+export interface FillView {
+  readonly side: Side;
+  readonly notional: TokenAmount;
+  readonly price: Price18;
+}
+
 export interface DecisionView {
   readonly id: string;
   readonly at: UnixSeconds;
@@ -297,6 +306,8 @@ export interface DecisionView {
   readonly verdictKind: "allowed" | "blocked";
   readonly verdictDetail: string;
   readonly outcomeKind: string;
+  /** Set once a trade has filled, in practice or on testnet. */
+  readonly fill?: FillView;
   readonly hypotheticalFill?: Price18;
   readonly markProxy?: "coinbase";
   readonly txHash?: TxHash;
@@ -424,6 +435,11 @@ function parseMode(raw: unknown): Mode {
   return raw as Mode;
 }
 
+function parseSide(raw: unknown): Side {
+  if (raw === "long" || raw === "short") return raw;
+  throw new TypeError(`Invalid Side: ${JSON.stringify(raw)}`);
+}
+
 function parseLifecycle(raw: unknown): Lifecycle {
   if (raw === "Active" || raw === "Killed" || raw === "Unwound") return raw;
   throw new TypeError(`Invalid Lifecycle: ${JSON.stringify(raw)}`);
@@ -480,11 +496,8 @@ export function parseTxRecord(raw: unknown): TxRecord {
 
 function parsePositionRow(raw: unknown): PositionRow {
   const obj = asRecord(raw, "PositionRow");
-  if (obj.side !== "long" && obj.side !== "short") {
-    throw new TypeError(`Invalid PositionRow side: ${JSON.stringify(obj.side)}`);
-  }
   return {
-    side: obj.side,
+    side: parseSide(obj.side),
     notional: parseTokenAmount(obj.notional),
     margin: parseTokenAmount(obj.margin),
     entryPrice: parsePrice18(obj.entryPrice),
@@ -725,6 +738,7 @@ function parseStrategyRow(raw: unknown): StrategyRow {
     unwindable: parseUnwindReason(obj.unwindable),
     equity: parseTokenAmount(obj.equity),
     pnl: parseTokenAmount(obj.pnl),
+    withdrawable: parseTokenAmount(obj.withdrawable),
     position: obj.position ? parsePositionRow(obj.position) : null,
     health: parseHealth(obj.health),
     limits: parseLimitsView(obj.limits),
@@ -879,6 +893,15 @@ export function parseDecisionView(raw: unknown): DecisionView {
     verdictKind,
     verdictDetail,
     outcomeKind,
+    ...(outcome.fillNotional !== undefined
+      ? {
+          fill: {
+            side: parseSide(intent.side),
+            notional: parseTokenAmount(outcome.fillNotional),
+            price: parsePrice18(outcome.fillPrice),
+          },
+        }
+      : {}),
     ...(outcomeKind === "shadow" ? { hypotheticalFill: parsePrice18(outcome.hypotheticalFill) } : {}),
     ...(tick.markProxy === "coinbase" ? { markProxy: tick.markProxy } : {}),
     ...(txHash ? { txHash } : {}),

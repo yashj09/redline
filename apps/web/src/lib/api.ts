@@ -20,6 +20,7 @@ import {
   type ExplanationEventView,
   type Mode,
   type RefinancePlanView,
+  type StrategyRow,
   type TxRecord,
   type UnwindResult,
 } from "./wire";
@@ -112,8 +113,10 @@ export interface LimitsPayload {
 export type OwnerActionPayload =
   | { readonly kind: "deploy"; readonly strategyKind: string; readonly limits: LimitsPayload }
   | { readonly kind: "deposit"; readonly mandateId: ContractId; readonly amount: string }
+  | { readonly kind: "withdraw"; readonly mandateId: ContractId; readonly amount: string | "all" }
   | { readonly kind: "set-mode"; readonly mandateId: ContractId; readonly to: Mode }
   | { readonly kind: "kill"; readonly mandateId: ContractId }
+  | { readonly kind: "unwind"; readonly mandateId: ContractId }
   | {
       readonly kind: "open-loan";
       readonly mandateId: ContractId;
@@ -180,6 +183,23 @@ export async function submitOwnerAction(
   }
 
   throw new Error("Unexpected response from /api/owner/actions");
+}
+
+/**
+ * Ends the account and sends everything in it to the Owner, whatever it is doing and whether or not the Agent is alive.
+ * The Owner signs `kill`, then `unwind`, which calls lent money back, closes trades and repays the loan as far as the
+ * cash goes. The contract refuses to unwind a locked trade. The account is killed by then, so nothing new can open, and
+ * the same call finishes the job once `position.unlocksAt` has passed.
+ */
+export async function returnEverything(
+  { mandateId, lifecycle }: Pick<StrategyRow, "mandateId" | "lifecycle">,
+  ownerAddress: string,
+): Promise<TxRecord> {
+  if (lifecycle === "Active") {
+    const { tx } = await submitOwnerAction({ kind: "kill", mandateId }, ownerAddress);
+    if (tx.status !== "SUCCESS") return tx;
+  }
+  return (await submitOwnerAction({ kind: "unwind", mandateId }, ownerAddress)).tx;
 }
 
 export async function startAgentApi(mandateId: ContractId): Promise<void> {

@@ -34,6 +34,7 @@ describe("web wire parse module", () => {
           unwindable: null,
           equity: "201500000",
           pnl: "1500000",
+          withdrawable: "171400000",
           position: {
             side: "long",
             notional: "100000000",
@@ -97,6 +98,7 @@ describe("web wire parse module", () => {
       inMarket: 100_000_000n, leverageBps: 33_333, dailyLoss: 1_200_000n, drawdownBps: 60,
     });
     expect(row.pnl).toBe(1_500_000n);
+    expect(row.withdrawable).toBe(171_400_000n);
     expect(row.position?.notional).toBe(100_000_000n);
     expect(row.position?.entryPrice).toBe(123_600_000_000_000_000n);
     expect(parsed.feed?.price).toBe(123_600_000_000_000_000n);
@@ -186,6 +188,28 @@ it("parses shadow hypothetical prices and proxy provenance", () => {
     intent: { kind: "open", side: "short", notional: "100", margin: "30" }, verdict: { kind: "allowed" }, outcome: { kind: "shadow", hypotheticalFill: "125" },
   });
   expect(decision).toMatchObject({ markProxy: "coinbase", outcomeKind: "shadow", hypotheticalFill: 125n });
+});
+
+const TRADE = {
+  id: "d-2", at: 1, runMode: "paper",
+  observation: { mode: "Normal", equity: "200000000", tick: { source: "live", price: "116300000000000000" } },
+  verdict: { kind: "allowed" },
+};
+
+it("carries what a trade really filled, in practice and on testnet", () => {
+  const filled = { fillPrice: "116400000000000000", fillNotional: "100000000" };
+  const fill = { side: "long", notional: 100_000_000n, price: 116_400_000_000_000_000n };
+
+  const bought = { ...TRADE, intent: { kind: "open", side: "long", notional: "100000000", margin: "30000000" } };
+  expect(parseDecisionView({ ...bought, outcome: { kind: "simulated", ...filled } }).fill).toEqual(fill);
+  const sold = { ...TRADE, intent: { kind: "reduce", side: "long", notional: "all" } };
+  const landed = { kind: "submitted", txHash: VALID_HASH, status: "SUCCESS" };
+  expect(parseDecisionView({ ...sold, outcome: { ...landed, ...filled } }).fill).toEqual(fill);
+
+  expect(parseDecisionView({ ...sold, outcome: landed })).not.toHaveProperty("fill");
+  const switched = { ...TRADE, intent: { kind: "set-mode", to: "Stopped" } };
+  expect(parseDecisionView({ ...switched, outcome: { kind: "simulated", fillPrice: filled.fillPrice } }))
+    .not.toHaveProperty("fill");
 });
 
 it("uses registry names and validates the data requirements for strategy badges", () => {

@@ -22,6 +22,7 @@ import {
   type VenueAdapter,
 } from "../domain.js";
 import { SimulationError, formatContractError } from "../stellar.js";
+import { withdrawableNow } from "./pnl.js";
 import { ZENEX_DEFAULT_EXEC_FEE, ZENEX_DEFAULT_NOTIONAL_LOCK_SEC } from "./zenex.js";
 
 export interface SimulatedVenueOptions {
@@ -37,9 +38,10 @@ export interface SimulatedVenueOptions {
 }
 
 const LEVERAGE_BPS_DENOM = 10_000n;
+const SIDES: readonly Side[] = ["long", "short"];
 
-/** The error the deployed Mandate would fail simulation with. Codes are `MandateError` in the contract. */
-function mandateError(code: number): SimulationError {
+/** The error the deployed contracts would fail simulation with. Codes below 700 are `MandateError` in the contract. */
+export function contractError(code: number): SimulationError {
   return new SimulationError(`Contract error ${formatContractError(code)}`, `Error(Contract, #${code})`);
 }
 
@@ -48,7 +50,7 @@ export class SimulatedVenueAdapter implements VenueAdapter {
   private balance: bigint;
   private currentMode: Mode;
   private currentLifecycle: Lifecycle;
-  private readonly execFee: bigint;
+  private readonly execFee: TokenAmount;
   private readonly notionalLockSeconds: number;
   private readonly currentLedger?: () => number;
   private readonly openPositions = new Map<Side, PositionView>();
@@ -78,6 +80,10 @@ export class SimulatedVenueAdapter implements VenueAdapter {
     return out;
   }
 
+  get held(): readonly PositionView[] {
+    return SIDES.flatMap((side) => this.openPositions.get(side) ?? []);
+  }
+
   get loan(): LoanSnapshot | null {
     return this.activeLoan;
   }
@@ -102,37 +108,27 @@ export class SimulatedVenueAdapter implements VenueAdapter {
   }
 
   deposit(amount: TokenAmount): void {
-    if (this.currentLifecycle !== "Active") {
-      throw new Error(`Simulated Mandate is ${this.currentLifecycle}, cannot deposit`);
-    }
-    if (amount <= 0n) {
-      throw new Error("Deposit amount must be positive");
-    }
+    if (this.currentLifecycle !== "Active") throw contractError(3);
+    if (amount <= 0n) throw contractError(14);
     this.balance += amount;
   }
 
   withdraw(amount: TokenAmount): void {
-    if (this.currentLifecycle === "Unwound") {
-      throw new Error("Simulated Mandate is Unwound, cannot withdraw");
-    }
-    if (amount <= 0n || amount > this.balance) {
-      throw new Error("Insufficient simulated Mandate idle balance for withdrawal");
-    }
+    if (this.currentLifecycle === "Unwound") throw contractError(3);
+    const available = withdrawableNow(this.currentLifecycle, this.idleBalance, this.held, this.execFee);
+    if (amount <= 0n || amount > available) throw contractError(14);
     this.balance -= amount;
   }
 
   kill(): void {
-    if (this.currentLifecycle !== "Active") {
-      throw new Error(`Simulated Mandate is ${this.currentLifecycle}, cannot kill`);
-    }
+    if (this.currentLifecycle !== "Active") throw contractError(3);
     this.currentLifecycle = "Killed";
     this.currentMode = "Stopped";
   }
 
   unwind(tick: PriceTick, bounty: TokenAmount): { bountyPaid: TokenAmount; returnedToOwner: TokenAmount } {
-    if (this.currentLifecycle === "Unwound") {
-      throw new Error("Simulated Mandate already Unwound");
-    }
+    if (this.currentLifecycle === "Unwound") throw contractError(11);
+    if (this.held.some(({ unlocksAt }) => tick.observedAt <= unlocksAt)) throw contractError(721);
     for (const [pool, supplied] of [...this.idleSupplyMap.entries()]) {
       if (supplied > 0n) {
         this.balance += supplied;
@@ -165,32 +161,27 @@ export class SimulatedVenueAdapter implements VenueAdapter {
   }
 
   async positions(_holder: Address): Promise<readonly PositionView[]> {
-    const out: PositionView[] = [];
-    const longPos = this.openPositions.get("long");
-    const shortPos = this.openPositions.get("short");
-    if (longPos) out.push(longPos);
-    if (shortPos) out.push(shortPos);
-    return out;
+    return this.held;
   }
 
   /** Applies the checks of `execute_open` in contracts/mandate/src/lib.rs, in its order. */
   private checkOpen(limits: Limits, intent: Extract<Intent, { kind: "open" }>): void {
     const { notional, margin, fundFrom } = intent;
-    if (this.currentLifecycle !== "Active") throw mandateError(3);
-    if (this.currentMode !== "Normal") throw mandateError(4);
-    if (this.currentLedger && this.currentLedger() >= limits.expiresAtLedger) throw mandateError(10);
-    if (!limits.venues.some((v) => v.kind === "perp" && v.market === intent.market)) throw mandateError(6);
-    if (notional <= 0n) throw mandateError(12);
-    if (notional > limits.maxOrderNotional) throw mandateError(7);
+    if (this.currentLifecycle !== "Active") throw contractError(3);
+    if (this.currentMode !== "Normal") throw contractError(4);
+    if (this.currentLedger && this.currentLedger() >= limits.expiresAtLedger) throw contractError(10);
+    if (!limits.venues.some((v) => v.kind === "perp" && v.market === intent.market)) throw contractError(6);
+    if (notional <= 0n) throw contractError(12);
+    if (notional > limits.maxOrderNotional) throw contractError(7);
     if (margin <= 0n || notional * LEVERAGE_BPS_DENOM > margin * BigInt(limits.maxLeverageBps)) {
-      throw mandateError(8);
+      throw contractError(8);
     }
 
     const required = margin + this.execFee;
     if (fundFrom) {
       const supplied = this.idleSupplyMap.get(fundFrom);
-      if (supplied === undefined) throw mandateError(6);
-      if (required > this.balance + supplied) throw mandateError(14);
+      if (supplied === undefined) throw contractError(6);
+      if (required > this.balance + supplied) throw contractError(14);
     } else if (required > this.balance) {
       // The Mandate has no check here. The token contract fails the margin transfer.
       throw new SimulationError(`Token transfer failed: need ${required}, have ${this.balance}`, "");
@@ -198,7 +189,7 @@ export class SimulatedVenueAdapter implements VenueAdapter {
 
     // The contract checks this after the fill, then reverts the fill.
     const held = this.openPositions.get(intent.side)?.notional ?? 0n;
-    if (held + notional > limits.maxPositionNotional) throw mandateError(9);
+    if (held + notional > limits.maxPositionNotional) throw contractError(9);
   }
 
   async execute(
@@ -297,7 +288,7 @@ export class SimulatedVenueAdapter implements VenueAdapter {
           unlocksAt,
         });
       }
-      return { kind: "simulated", fillPrice };
+      return { kind: "simulated", fillPrice, fillNotional: intent.notional };
     }
 
     if (
@@ -350,7 +341,7 @@ export class SimulatedVenueAdapter implements VenueAdapter {
       });
     }
 
-    return { kind: "simulated", fillPrice };
+    return { kind: "simulated", fillPrice, fillNotional: parseTokenAmount(closeNotional) };
   }
 }
 
