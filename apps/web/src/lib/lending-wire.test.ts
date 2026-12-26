@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatXlm,
   parseAdoptPlanResponse,
   parseConsoleState,
   parseDecisionView,
   parseDraftResponse,
   parseExplanationEvent,
   parseRefinancePlan,
-  parseTokenAmount,
 } from "./wire.js";
 
 const VALID_OWNER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -94,7 +92,6 @@ describe("web lending wire parsers", () => {
     expect(lending.totalIdleSupplied).toBe(140_000_000n);
     expect(lending.loan?.healthFeed).toBeCloseTo(1.492, 3);
     expect(lending.loan?.healthBlend).toBeCloseTo(5.223, 3);
-    expect(formatXlm(parseTokenAmount("8000000000"), 2)).toBe("800.00 XLM");
   });
 
   it("parses RefinancePlanView and lending decision summaries", () => {
@@ -136,7 +133,7 @@ describe("web lending wire parsers", () => {
       verdict: { kind: "allowed" },
       outcome: { kind: "skipped" },
     });
-    expect(supplyDec.intentSummary).toBe("supply_idle 14.00 USDC");
+    expect(supplyDec.asked).toBe(140_000_000n);
   });
 
   it("parses AdoptPlanResponseView, DraftResponseView, and Decision explanations", () => {

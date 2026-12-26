@@ -21,6 +21,7 @@ import {
   type Mode,
   type RefinancePlanView,
   type StrategyRow,
+  type TokenAmount,
   type TxRecord,
   type UnwindResult,
 } from "./wire";
@@ -56,10 +57,12 @@ export async function fetchConsoleMeta(): Promise<ConsoleMeta> {
   return parseConsoleMeta(raw);
 }
 
-export async function fetchDecisions(mandateId?: ContractId, limit = 100): Promise<DecisionView[]> {
-  const params = new URLSearchParams();
-  if (mandateId) params.set("mandate", mandateId);
-  params.set("limit", String(limit));
+/** Newest first. With `acted`, leaves out the many decisions to do nothing. */
+export async function fetchDecisions(
+  mandate: ContractId,
+  { limit, acted = false }: { readonly limit: number; readonly acted?: boolean },
+): Promise<DecisionView[]> {
+  const params = new URLSearchParams({ mandate, limit: String(limit), ...(acted ? { acted: "true" } : {}) });
   const raw = await requestJson<unknown[]>(`/api/decisions?${params.toString()}`);
   return raw.map(parseDecisionView);
 }
@@ -84,10 +87,6 @@ export async function startDemoApi(): Promise<{ mandate: ContractId; state: Cons
     body: "{}",
   });
   return { mandate: parseContractId(raw.mandateId), state: parseConsoleState(raw.state) };
-}
-
-export async function killDemoAgentApi(): Promise<void> {
-  await requestJson("/api/demo/kill-agent", { method: "POST", body: "{}" });
 }
 
 export async function connectWalletOwnerApi(address: string): Promise<void> {
@@ -245,12 +244,13 @@ export async function setScenarioApi(name: string | null): Promise<void> {
 
 export async function forceOpenApi(
   mandateId: ContractId,
+  notional: TokenAmount,
 ): Promise<{ tx: TxRecord; contractErrorCode: number | null }> {
   const raw = await requestJson<{ tx: unknown; contractErrorCode: number | null }>(
     "/api/agent/force-open",
     {
       method: "POST",
-      body: JSON.stringify({ mandateId }),
+      body: JSON.stringify({ mandateId, notional: notional.toString() }),
     },
   );
   return {

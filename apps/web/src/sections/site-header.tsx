@@ -1,4 +1,4 @@
-export function SiteHeader() {
+export function SiteHeader({ onNearApp }: { readonly onNearApp: () => void }) {
   return (
     <header className="flex items-center justify-between px-gutter">
       <a href="#top" className="py-2 text-[1.3125rem] font-extrabold tracking-[-0.035em] sm:text-2xl">
@@ -8,8 +8,14 @@ export function SiteHeader() {
         <a href="#proof" className="py-3 underline-offset-4 hover:underline">
           Testnet proof
         </a>
-        <a href="#details" className="py-3 underline-offset-4 hover:underline">
-          Details
+        <a
+          href="#home"
+          className="link py-3"
+          onPointerEnter={onNearApp}
+          onFocus={onNearApp}
+          onTouchStart={onNearApp}
+        >
+          Your agent
         </a>
       </nav>
     </header>

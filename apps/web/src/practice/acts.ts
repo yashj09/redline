@@ -1,4 +1,4 @@
-import { price18ToNumber, type DecisionView } from "../lib/wire";
+import { price18ToNumber, tokenAmountToNumber, type DecisionView } from "../lib/wire";
 import { shortUsd, xlmPrice } from "../stage/money";
 
 /** Something the Agent did by itself, in words a visitor knows. */
@@ -10,67 +10,81 @@ export interface Act {
   readonly trade: "bought" | "sold" | null;
 }
 
-const AMOUNT = /(\d+(?:\.\d+)?) USDC/;
+type Reasons = readonly (readonly [inRationale: string, words: string])[];
 
-function amountOf(decision: DecisionView): string {
-  const amount = AMOUNT.exec(decision.intentSummary)?.[1];
-  return amount ? shortUsd(Number(amount)) : "some";
-}
+const WHY_OPENED: Reasons = [
+  ["uptrend", "The price was rising."],
+  ["downtrend", "The price was falling."],
+  ["break above", "A quiet price had jumped."],
+  ["break below", "A quiet price had dropped."],
+  ["net carry", "Other traders were paying it to hold this side."],
+  ["rich perp", "Two markets disagreed on the price."],
+  ["cheap perp", "Two markets disagreed on the price."],
+  ["loan health", "The loan needed cover."],
+  ["operator triggered", "You sent it past the agent\u2019s own checks."],
+];
 
-function whyOpened(rationale: string): string {
-  if (rationale.includes("uptrend")) return "The price was rising.";
-  if (rationale.includes("downtrend")) return "The price was falling.";
-  if (rationale.includes("loan health")) return "The loan needed cover.";
-  return "Its strategy saw a chance.";
-}
+const WHY_CLOSED: Reasons = [
+  ["mode=ReduceOnly", "It had hit its own brake."],
+  ["reversal", "The price turned around."],
+  ["trailing stop", "The jump had faded."],
+  ["opposite channel", "The jump had faded."],
+  ["funding flipped", "The fees had stopped paying."],
+  ["low net carry", "The fees had stopped paying."],
+  ["borrowing unknown", "The fees had stopped paying."],
+  ["basis converged", "The gap had closed."],
+  ["basis reversed", "The gap had flipped."],
+  ["loan health recovered", "The loan was safe again."],
+  ["no active loan", "The loan was gone."],
+];
 
-function whySold(rationale: string): string {
-  if (rationale.includes("mode=ReduceOnly")) return "It had hit its own brake.";
-  if (rationale.includes("reversal")) return "The price turned around.";
-  return "Its strategy was done with the trade.";
-}
+const WHY_CLOSING_ONLY: Reasons = [
+  ["daily loss", "The loss went past its own brake."],
+  ["drawdown", "The loss went past its own brake."],
+];
 
-function whyClosingOnly(rationale: string): string {
-  return rationale.includes("daily loss") || rationale.includes("drawdown")
-    ? "The loss went past its own brake."
-    : "Its own rules told it to.";
-}
+const reason = (reasons: Reasons, rationale: string, otherwise: string): string =>
+  reasons.find(([key]) => rationale.includes(key))?.[1] ?? otherwise;
 
 type Told = Pick<Act, "did" | "why" | "trade">;
 
+export const wasRefused = ({ verdictKind, txStatus }: DecisionView): boolean =>
+  verdictKind === "blocked" || txStatus === "FAILED";
+
 function told(decision: DecisionView): Told | null {
-  const { intentKind, intentSummary, rationale } = decision;
-  const price = xlmPrice(price18ToNumber(decision.price));
-  const amount = amountOf(decision);
+  const { intentKind, intentTo, intentSide, rationale, asked, fill } = decision;
+  const price = xlmPrice(price18ToNumber(fill?.price ?? decision.price));
+  const size = fill?.notional ?? asked;
+  const amount = size === undefined ? "some" : shortUsd(tokenAmountToNumber(size));
 
   if (intentKind === "hold") return null;
-  if (decision.verdictKind === "blocked" || decision.txStatus === "FAILED") {
+  if (wasRefused(decision)) {
     return intentKind === "open"
       ? { did: `Tried a ${amount} trade and was refused.`, why: "It was outside your rules.", trade: null }
       : null;
   }
   switch (intentKind) {
-    case "open": {
-      const short = intentSummary.includes(" short ");
+    case "open":
       return {
-        did: `${short ? "Sold" : "Bought"} ${amount} of XLM at ${price}.`,
-        why: whyOpened(rationale),
-        trade: short ? "sold" : "bought",
+        did: intentSide === "short" ? `Bet ${amount} on XLM falling, at ${price}.` : `Bought ${amount} of XLM at ${price}.`,
+        why: reason(WHY_OPENED, rationale, "Its strategy saw a chance."),
+        trade: intentSide === "short" ? "sold" : "bought",
       };
-    }
     case "reduce":
       return {
-        did: intentSummary.endsWith("long all") ? `Sold everything at ${price}.` : `Closed a trade at ${price}.`,
-        why: whySold(rationale),
-        trade: "sold",
+        did: intentSide === "short" ? `Closed its ${amount} bet at ${price}.` : `Sold ${amount} of XLM at ${price}.`,
+        why: reason(WHY_CLOSED, rationale, "Its strategy was done with the trade."),
+        trade: intentSide === "short" ? "bought" : "sold",
       };
     case "set-mode":
-      if (intentSummary.includes("ReduceOnly")) {
-        return { did: "Switched itself to closing only.", why: whyClosingOnly(rationale), trade: null };
+      if (intentTo === "ReduceOnly") {
+        return {
+          did: "Switched itself to closing only.",
+          why: reason(WHY_CLOSING_ONLY, rationale, "Its own rules told it to."),
+          trade: null,
+        };
       }
-      if (intentSummary.includes("Stopped")) {
-        return { did: "Locked itself.", why: "Only you can restart it.", trade: null };
-      }
+      if (intentTo === "Stopped") return { did: "Locked itself.", why: "Only you can restart it.", trade: null };
       return { did: "Paused itself.", why: "The price stopped updating.", trade: null };
     case "supply-idle":
       return { did: `Lent out ${amount} it was not using.`, why: "Idle money earns interest.", trade: null };

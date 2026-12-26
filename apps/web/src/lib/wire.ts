@@ -300,7 +300,11 @@ export interface DecisionView {
   readonly source: PriceSourceKind;
   readonly scenario?: string;
   readonly intentKind: string;
-  readonly intentSummary: string;
+  readonly intentSide?: Side;
+  /** The mode a `set-mode` asks for. */
+  readonly intentTo?: Mode;
+  /** The size asked for. A `fill` says what a trade really did. */
+  readonly asked?: TokenAmount;
   readonly rationale: string;
   readonly explanation?: ExplanationView;
   readonly verdictKind: "allowed" | "blocked";
@@ -333,7 +337,6 @@ const ACCOUNT_RE = /^G[A-Z2-7]{55}$/;
 const CONTRACT_RE = /^C[A-Z2-7]{55}$/;
 const HEX_64_RE = /^[0-9a-f]{64}$/;
 const STRATEGY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const DECIMAL_RE = /^\d+(?:\.\d+)?$/;
 
 function asRecord(raw: unknown, label: string): Record<string, unknown> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -829,6 +832,11 @@ export function parseConsoleMeta(raw: unknown): ConsoleMeta {
   };
 }
 
+/** `all` is not an amount. The fill has the number. */
+function parseAsked(raw: unknown): Pick<DecisionView, "asked"> {
+  return raw === undefined || raw === "all" ? {} : { asked: parseTokenAmount(raw) };
+}
+
 export function parseDecisionView(raw: unknown): DecisionView {
   const obj = asRecord(raw, "Decision");
   const obs = asRecord(obj.observation, "Decision.observation");
@@ -838,29 +846,6 @@ export function parseDecisionView(raw: unknown): DecisionView {
   const outcome = asRecord(obj.outcome, "Decision.outcome");
 
   const intentKind = String(intent.kind ?? "hold");
-  let intentSummary = intentKind;
-  if (intentKind === "open") {
-    const n = intent.notional !== undefined ? formatUsdc(parseTokenAmount(intent.notional), 2) : "";
-    const tag = typeof intent.fundFrom === "string" ? "open_funded" : "open";
-    intentSummary = `${tag} ${String(intent.side ?? "")} ${n}`.trim();
-  } else if (intentKind === "reduce") {
-    intentSummary = `reduce ${String(intent.side ?? "")} ${String(intent.notional ?? "")}`.trim();
-  } else if (intentKind === "set-mode") {
-    intentSummary = `set_mode(${String(intent.to ?? "")})`;
-  } else if (intentKind === "supply-idle") {
-    const a = intent.amount !== undefined ? formatUsdc(parseTokenAmount(intent.amount), 2) : "";
-    intentSummary = `supply_idle ${a}`.trim();
-  } else if (intentKind === "recall-idle") {
-    const a =
-      intent.amount === "all"
-        ? "all"
-        : intent.amount !== undefined
-          ? formatUsdc(parseTokenAmount(intent.amount), 2)
-          : "";
-    intentSummary = `recall_idle ${a}`.trim();
-  } else if (intentKind === "refinance") {
-    intentSummary = "refinance";
-  }
 
   const verdictKind = verdict.kind === "blocked" ? "blocked" : "allowed";
   const verdictDetail =
@@ -885,7 +870,9 @@ export function parseDecisionView(raw: unknown): DecisionView {
     source: parsePriceSourceKind(tick.source),
     ...(typeof tick.scenario === "string" ? { scenario: tick.scenario } : {}),
     intentKind,
-    intentSummary,
+    ...(intent.side !== undefined ? { intentSide: parseSide(intent.side) } : {}),
+    ...(intent.to !== undefined ? { intentTo: parseMode(intent.to) } : {}),
+    ...parseAsked(intent.notional ?? intent.amount),
     rationale: String(obj.rationale ?? ""),
     ...(parseExplanationView(obj.explanation)
       ? { explanation: parseExplanationView(obj.explanation) }
@@ -925,32 +912,6 @@ export function parseUnwindResult(raw: unknown): UnwindResult {
   };
 }
 
-export function parseUsdcInputToTokenAmount(raw: string): TokenAmount {
-  const trimmed = raw.trim();
-  if (!DECIMAL_RE.test(trimmed)) {
-    throw new TypeError(`Invalid USDC amount: "${raw}"`);
-  }
-  const [whole, frac = ""] = trimmed.split(".");
-  if (frac.length > 7) {
-    throw new RangeError(`USDC supports at most 7 decimals, got "${raw}"`);
-  }
-  const stroops = BigInt(whole!) * 10_000_000n + BigInt(frac.padEnd(7, "0"));
-  return parseTokenAmount(stroops);
-}
-
-export function formatUsdc(amount: TokenAmount, decimals = 2): string {
-  const sign = amount < 0n ? "-" : "";
-  const abs = amount < 0n ? -amount : amount;
-  const whole = abs / 10_000_000n;
-  const frac = (abs % 10_000_000n).toString().padStart(7, "0").slice(0, decimals);
-  return decimals > 0 ? `${sign}${whole}.${frac} USDC` : `${sign}${whole} USDC`;
-}
-
-export function formatSignedUsdc(amount: TokenAmount, decimals = 2): string {
-  const prefix = amount > 0n ? "+" : "";
-  return `${prefix}${formatUsdc(amount, decimals)}`;
-}
-
 export function formatPrice18(price: Price18, decimals = 4): string {
   const whole = price / 1_000_000_000_000_000_000n;
   const frac = (price % 1_000_000_000_000_000_000n)
@@ -968,17 +929,9 @@ export function tokenAmountToNumber(amount: TokenAmount): number {
   return Number(amount) / 1e7;
 }
 
-export function shortAddress(addr: string): string {
-  if (addr.length <= 12) return addr;
-  return `${addr.slice(0, 6)}...${addr.slice(-6)}`;
-}
-
-export function formatXlm(amount: TokenAmount, decimals = 2): string {
-  const sign = amount < 0n ? "-" : "";
-  const abs = amount < 0n ? -amount : amount;
-  const whole = abs / 10_000_000n;
-  const frac = (abs % 10_000_000n).toString().padStart(7, "0").slice(0, decimals);
-  return decimals > 0 ? `${sign}${whole}.${frac} XLM` : `${sign}${whole} XLM`;
+/** Enough of an address to recognise it. */
+export function shortAddress(address: string): string {
+  return `${address.slice(0, 4)}\u2026${address.slice(-4)}`;
 }
 
 export function contractExplorerUrl(contractId: ContractId): string {

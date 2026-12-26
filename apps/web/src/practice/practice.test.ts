@@ -2,7 +2,7 @@ import { stringifyWithBigInt } from "@redline/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startPractice, type Practice } from "../../../agent/src/practice.test-utils.js";
 import type { ContractAnswer } from "../lib/contract-check";
-import { parseConsoleState, parseDecisionView, parseTokenAmount, tokenAmountToNumber, type ContractId, type DecisionView } from "../lib/wire";
+import { parseConsoleState, parseDecisionView, parseTokenAmount, tokenAmountToNumber, type ContractId } from "../lib/wire";
 import type { Scene } from "../stage/scene";
 import type { AgentLink, EngineNews } from "./agent-link";
 import { PracticeStore } from "./store";
@@ -30,7 +30,10 @@ function realAgent(p: Practice): AgentLink {
       return { mandate: body.mandateId as ContractId, state: read() };
     },
     async crash() { await p.post("/api/scenario", { name: "crash" }); },
-    async kill() { await p.post("/api/demo/kill-agent"); },
+    async kill(mandateId) {
+      await p.post("/api/agent/heartbeat", { sending: false, mandateId });
+      await p.post("/api/agent/stop", { mandateId });
+    },
     async restart(mandateId) {
       await p.post("/api/owner/actions", { kind: "set-mode", mandateId, to: "Normal" });
       await p.post("/api/scenario", { name: "lift" });
@@ -41,14 +44,9 @@ function realAgent(p: Practice): AgentLink {
       return { returned: tokenAmountToNumber(body.returnedToOwner), fee: tokenAmountToNumber(body.bountyPaid) };
     },
     follow(onNews: (news: EngineNews) => void) {
-      let decisions: DecisionView[] = [];
-      p.engine.subscribe((event) => {
-        if (event.event === "decision") decisions.push(parseDecisionView(overTheWire(event.data)));
-      });
-      return p.time.every(FRAME_MS, () => {
-        const news = { state: read(), decisions };
-        decisions = [];
-        onNews(news);
+      return p.engine.subscribe((event) => {
+        if (event.event === "decision") onNews({ decision: parseDecisionView(overTheWire(event.data)) });
+        if (event.event === "state") onNews({ state: read() });
       });
     },
   };
@@ -209,6 +207,21 @@ describe("the practice run on stage", () => {
     expect(answers).toHaveLength(0);
     await until("locked");
     expect(practice.row()).toMatchObject({ mode: "Stopped", agentRunning: true });
+  });
+
+  it("carries on after a visit elsewhere, and starts over if the agent was closed or its line moved", async () => {
+    await openTrade();
+    const { mandate } = store.getStage();
+    store.resume();
+    expect(store.getStage()).toMatchObject({ mandate, run: 1 });
+
+    await practice.post("/api/owner/actions", {
+      kind: "set-limits", mandateId: mandate, changes: { maxPositionNotional: "300000000" },
+    });
+    store.resume();
+    await until("trading");
+    expect(store.getStage().mandate).not.toBe(mandate);
+    expect(practice.engine.getState().strategies.map(({ mandateId }) => String(mandateId))).toContain(mandate);
   });
 
   it("says so when no price arrives, and clears it once one does", async () => {

@@ -114,7 +114,7 @@ export function Stage({ store, view, header }: StageProps) {
       <div className="flex items-center justify-between px-gutter text-xs text-muted-foreground min-[380px]:text-[0.8125rem] sm:text-[0.9375rem]">
         <div className="flex gap-3 whitespace-nowrap sm:gap-6.5">
           <span>Practice money</span>
-          <span>{clockSpeed > 1 ? `${clockSpeed}x speed` : "Real-time clock"}</span>
+          <span className="max-[350px]:hidden">{clockSpeed > 1 ? `${clockSpeed}x speed` : "Real-time clock"}</span>
           <span className="tabular-nums">
             {feed?.source === "live" ? "Live price" : "Scripted price"}
             {feed && <b className="font-semibold text-foreground max-[760px]:hidden"> {formatPrice18(feed.price)}</b>}

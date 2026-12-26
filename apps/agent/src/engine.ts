@@ -98,6 +98,8 @@ import {
   type LossLimits,
   type Mandate,
   type Mode,
+  type Observation,
+  type Outcome,
   type PositionView,
   type Price18,
   type PriceTick,
@@ -109,6 +111,7 @@ import {
   type TxHash,
   type UnwindReason,
   type Venue,
+  type Verdict,
 } from "@redline/core";
 import { Keypair, Networks, type xdr } from "@stellar/stellar-sdk";
 import {
@@ -187,6 +190,8 @@ const DEMO_LIMITS: LimitsForm = {
   maxOrderNotional: parseTokenAmount(200_000_000n), // 20 USDC
 };
 const DEMO_DEPOSIT = parseTokenAmount(200_000_000n); // 20 USDC
+/** Actions that make the demo Mandate the Owner's own, so the next demo leaves it alone. */
+const OWNED_BY: ReadonlySet<OwnerAction["kind"]> = new Set(["set-limits", "deposit", "withdraw"]);
 
 export interface ForceOpenOrder {
   readonly notional?: TokenAmount;
@@ -1007,18 +1012,19 @@ export class AgentEngine {
     return eventData;
   }
 
-  getDecisions(mandateId?: ContractId, limit = 100): unknown[] {
+  /** Newest first. With `acted`, leaves out the many decisions to do nothing. */
+  getDecisions(mandateId?: ContractId, limit = 100, acted = false): unknown[] {
     const capped = Math.max(1, Math.min(500, limit));
     if (mandateId) {
       const path = defaultDecisionsPath(this.repoRoot, mandateId);
-      return readRecentDecisions(path, capped)
+      return readRecentDecisions(path, capped, acted)
         .reverse()
         .map((d) => this.attachExplanation(d, mandateId));
     }
     const all: Array<ExplainableDecision & { readonly explanation: Explanation }> = [];
     for (const id of this.mandates.keys()) {
       const path = defaultDecisionsPath(this.repoRoot, id);
-      const rows = readRecentDecisions(path, capped).map((d) => this.attachExplanation(d, id));
+      const rows = readRecentDecisions(path, capped, acted).map((d) => this.attachExplanation(d, id));
       all.push(...rows);
     }
     all.sort((a, b) => b.at - a.at);
@@ -1291,6 +1297,7 @@ export class AgentEngine {
     }
 
     const mandateId = "mandateId" in action ? action.mandateId : undefined;
+    if (mandateId === this.demoMandateId && OWNED_BY.has(action.kind)) this.demoMandateId = null;
     if (mandateId && this.requireMandate(mandateId).mandate.owner !== this.owner.address) {
       throw new StrategyConflict("This Mandate belongs to another Owner. Connect that account first.");
     }
@@ -1967,6 +1974,7 @@ export class AgentEngine {
       throw new StrategyConflict("Changing strategy requires a stopped agent and no open positions");
     }
     const strategy = STRATEGIES[strategyKind].create(this.venue.market).id;
+    if (mandateId === this.demoMandateId) this.demoMandateId = null;
     const config = { ...entry.config, strategy, strategyKind };
     saveMandateConfig(this.repoRoot, config);
     entry.config = config;
@@ -2085,7 +2093,7 @@ export class AgentEngine {
   }
 
   setScenario(name: string | null): FeedView | null {
-    if (name === "crash" && this.demoMandateId) {
+    if (name === "crash" && this.runMode === "paper") {
       // Past its 30 s lock, the Strategy sells out of a steady fall before the loss limit trips.
       this.priceSource.setScenario("flash-crash", "latest");
     } else {
@@ -2095,7 +2103,10 @@ export class AgentEngine {
     return this.getState().feed;
   }
 
-  /** Replaces every practice Mandate with a new one, and scripts a price its Strategy buys. */
+  /**
+   * Replaces the last demo Mandate with a new one, and scripts a price its Strategy buys. Mandates the Owner set up
+   * stay, and so does a demo Mandate the Owner has changed.
+   */
   async startDemo(): Promise<ContractId> {
     if (this.runMode !== "paper") throw new StrategyConflict("The demo only runs in paper mode");
     this.demoStarting ??= this.replaceDemo().finally(() => {
@@ -2105,11 +2116,16 @@ export class AgentEngine {
   }
 
   private async replaceDemo(): Promise<ContractId> {
-    await Promise.all([...this.mandates.keys()].map((id) => this.stopAgent(id)));
-    this.mandates.clear();
-    this.txs.length = 0;
+    if (this.demoMandateId) {
+      const last = this.demoMandateId;
+      await this.stopAgent(last);
+      this.mandates.delete(last);
+      this.txs.splice(0, this.txs.length, ...this.txs.filter((tx) => tx.mandateId !== last));
+      this.demoMandateId = null;
+    }
 
-    await this.createDemoOwner();
+    if (this.mandates.size === 0) await this.createDemoOwner();
+    else this.payPaperOwner(DEMO_DEPOSIT);
     const deployed = await this.executeOwnerAction({ kind: "deploy", strategyKind: "trend", limits: DEMO_LIMITS });
     const mandateId = deployed.mandateId!;
     await this.executeOwnerAction({ kind: "deposit", mandateId, amount: DEMO_DEPOSIT });
@@ -2182,33 +2198,44 @@ export class AgentEngine {
     const tick = await this.currentTick();
     const { notional, margin } = sizeForceOpen(order, entry.mandate.limits);
 
+    const intent: Extract<Intent, { kind: "open" }> = {
+      kind: "open", market: this.venue.market, side: "long", notional, margin,
+    };
+    const observation: Observation = {
+      spot: null,
+      perp: null,
+      tick,
+      positions: entry.positions,
+      equity: this.equityOf(entry),
+      mode: entry.mandate.mode,
+      loan: entry.loan,
+    };
+
     if (this.runMode === "paper") {
       const adapter = entry.simAdapter!;
       let refusal: SimulationError | null = null;
+      let outcome: Outcome = { kind: "skipped" };
       try {
-        await adapter.execute(
-          entry.mandate,
-          { kind: "open", market: this.venue.market, side: "long", notional, margin },
-          tick,
-        );
+        outcome = await adapter.execute(entry.mandate, intent, tick);
       } catch (err) {
         if (!(err instanceof SimulationError)) throw err;
         refusal = err;
       }
       this.syncPaper(entry, adapter);
       const tx = this.recordPaperTx(mandateId, "force_open (unchecked)", refusal?.message);
+      const verdict: Verdict = refusal ? { kind: "blocked", by: "chain", reason: refusal.message } : { kind: "allowed" };
+      this.logForcedOpen(entry, observation, intent, verdict, outcome);
       this.emitState();
       return { tx, contractErrorCode: refusal?.contractErrorCode ?? null };
     }
 
     const { signedHex } = await this.signReport(tick);
-    const priceBound = computePriceBound("open", "long", tick);
     const res = await entry.client!.openUnchecked(this.agentSigner!, {
       market: this.venue.market,
       side: "long",
       notional,
       margin,
-      priceBound,
+      priceBound: computePriceBound("open", "long", tick),
       signedPrice: Buffer.from(signedHex, "hex"),
     });
 
@@ -2222,47 +2249,36 @@ export class AgentEngine {
       explorerUrl: txExplorerUrl(res.txHash),
     };
     this.recordTx(tx);
-
-    // Log into decisions.jsonl so the decision log also shows the on-chain rejection.
-    const sink = new JsonlDecisionSink(defaultDecisionsPath(this.repoRoot, mandateId));
-    const decision: Decision = {
-      id: `d-force-${this.clock.now()}-${randomBytes(3).toString("hex")}`,
-      at: this.clock.now(),
-      mandate: mandateId,
-      strategy: entry.config.strategy,
-      runMode: this.runMode,
-      observation: {
-        spot: null,
-        perp: null,
-        tick,
-        positions: entry.positions,
-        equity: computeEquity(entry.idleBalance, entry.positions, tick, {
-          idleSupplies: entry.idleSupplies,
-          loan: entry.loan,
-        }),
-        mode: entry.mandate.mode,
-        loan: entry.loan,
-      },
-      intent: {
-        kind: "open",
-        market: this.venue.market,
-        side: "long",
-        notional,
-        margin,
-      },
-      rationale: "operator triggered unchecked force-open (bypassing off-chain verdict)",
-      verdict: { kind: "allowed" },
-      outcome: toSubmittedOutcome(this.venue.market, res),
-    };
-    sink.append(decision);
-    const withExplanation = this.attachExplanation(decision);
-    this.emit({ event: "decision", data: withExplanation });
-    if (this.explanationQueue) {
-      this.explanationQueue.enqueue(decision);
-    }
-
+    this.logForcedOpen(entry, observation, intent, { kind: "allowed" }, toSubmittedOutcome(this.venue.market, res));
     await this.refreshLiveState();
     return { tx, contractErrorCode: res.contractErrorCode ?? null };
+  }
+
+  /** Puts a trade that skipped the Agent's checks in its decision log, next to the ones it chose. */
+  private logForcedOpen(
+    entry: ManagedMandate,
+    observation: Observation,
+    intent: Intent,
+    verdict: Verdict,
+    outcome: Outcome,
+  ): void {
+    const { mandateId, strategy } = entry.config;
+    const at = this.clock.now();
+    const decision: Decision = {
+      id: `d-force-${at}-${randomBytes(3).toString("hex")}`,
+      at,
+      mandate: mandateId,
+      strategy,
+      runMode: this.runMode,
+      observation,
+      intent,
+      rationale: "operator triggered unchecked force-open (bypassing off-chain verdict)",
+      verdict,
+      outcome,
+    };
+    new JsonlDecisionSink(defaultDecisionsPath(this.repoRoot, mandateId)).append(decision);
+    this.emit({ event: "decision", data: this.attachExplanation(decision) });
+    this.explanationQueue?.enqueue(decision);
   }
 
   async getLatestSignedReport(): Promise<SignedReportRecord | null> {

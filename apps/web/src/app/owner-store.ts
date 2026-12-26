@@ -1,0 +1,357 @@
+import {
+  connectWalletOwnerApi,
+  createDemoOwner,
+  executeRefinanceApi,
+  explainDecisionApi,
+  fetchConsoleMeta,
+  forceOpenApi,
+  returnEverything,
+  setHeartbeatApi,
+  setScenarioApi,
+  setStrategyApi,
+  startAgentApi,
+  stopAgentApi,
+  submitOwnerAction,
+  unwindAsStrangerApi,
+  type OwnerActionPayload,
+} from "@/lib/api";
+import { tokenAmountToNumber, type ContractId, type StrategyRow, type TxRecord } from "@/lib/wire";
+import type { Account } from "./account";
+import { AgentFeed, EMPTY_FEED, type Feed } from "./agent-feed";
+import { plainError } from "./errors";
+import { cents, changesBetween, limitsOf, NEW_DRAFT, rulesOf, toTokens, type Draft, type Rules } from "./rules";
+import { newRun, nextStep, type SetupRun, type SetupStep } from "./setup-run";
+
+const LOCK_POLL_MS = 1_000;
+const RENEWED_LEDGERS = NEW_DRAFT.days * 17_280;
+
+/** Money that has left an account. */
+export interface Payout {
+  readonly id: ContractId;
+  readonly amount: number;
+  readonly by: "owner" | "passer-by";
+  readonly fee: number;
+  readonly sold: boolean;
+  readonly left: number;
+  readonly tx: TxRecord;
+}
+
+export type Task =
+  | "connect-demo" | "connect-wallet"
+  | "setup" | "save" | "again" | "stop" | "add" | "take"
+  | "crash" | "rally" | "live-price" | "too-much" | "silence" | "passer-by"
+  | "explain"
+  | "recall" | "open-loan" | "close-loan" | "adopt-loan" | "refinance";
+
+export interface OwnerView extends Feed {
+  /** The page could not read the Agent at all. */
+  readonly offline: string | null;
+  readonly busy: Task | null;
+  /** What a slow task is waiting for. */
+  readonly waiting: string | null;
+  /** Stays on screen until the owner acts again. */
+  readonly failure: { readonly task: Task; readonly text: string } | null;
+  readonly draft: Draft;
+  /** Rules being changed on the current agent. Null until the owner touches one. */
+  readonly edit: Rules | null;
+  readonly setup: SetupRun | null;
+  readonly payout: Payout | null;
+  readonly loanTx: TxRecord | null;
+}
+
+/** Everything the owner can do, one thing at a time. */
+export class OwnerStore {
+  private view: OwnerView = {
+    ...EMPTY_FEED,
+    offline: null,
+    busy: null,
+    waiting: null,
+    failure: null,
+    draft: NEW_DRAFT,
+    edit: null,
+    setup: null,
+    payout: null,
+    loanTx: null,
+  };
+  private readonly listeners = new Set<() => void>();
+  private readonly feed = new AgentFeed((feed) => this.set(feed));
+
+  constructor() {
+    void this.load();
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getView = (): OwnerView => this.view;
+
+  load = async (): Promise<void> => {
+    this.set({ offline: null });
+    await this.feed.load().catch((error: unknown) => this.set({ offline: this.explain(error) }));
+  };
+
+  choose = (id: ContractId | null): void => {
+    this.set({ edit: null, failure: null });
+    this.feed.choose(id);
+  };
+
+  setDraft = (change: Partial<Draft>): void => this.set({ draft: { ...this.view.draft, ...change }, failure: null });
+  setEdit = (edit: Rules | null): void => this.set({ edit, failure: null });
+
+  connectDemo = () => this.run("connect-demo", createDemoOwner);
+
+  connectWallet = () =>
+    this.run("connect-wallet", async () => {
+      const { connectStellarWallet } = await import("@/lib/wallet");
+      await connectWalletOwnerApi(await connectStellarWallet());
+    });
+
+  startSetup = (): Promise<boolean> => {
+    this.set({ setup: newRun(this.view.draft, this.rows) });
+    return this.continueSetup();
+  };
+
+  /** Goes on from the first step that has not happened yet. */
+  continueSetup = (): Promise<boolean> =>
+    this.run("setup", async () => {
+      await this.feed.refresh();
+      for (;;) {
+        const run = this.view.setup;
+        if (!run) return;
+        const next = nextStep(run, this.rows);
+        this.set({ setup: { ...run, ...next, failure: null } });
+        if (!next.step) break;
+        await this.takeStep(next.step);
+        const { setup } = this.view;
+        this.set({ setup: setup && { ...setup, done: [...setup.done, next.step] } });
+        await this.feed.refresh();
+      }
+      await this.liftPrice();
+      this.choose(this.view.setup?.mandateId ?? null);
+      this.set({ setup: null, draft: NEW_DRAFT });
+    });
+
+  /** The deposit is the one thing the owner may still change halfway. */
+  setSetupDeposit = (deposit: number): void => {
+    const { setup } = this.view;
+    if (setup) this.set({ setup: { ...setup, draft: { ...setup.draft, deposit } } });
+  };
+
+  forgetSetup = (): void => this.set({ setup: null, failure: null });
+
+  stop = () => this.run("stop", () => this.asOwner({ kind: "set-mode", mandateId: this.current.id, to: "Stopped" }));
+
+  /** Whatever stopped it, puts it back to work under the same rules. */
+  again = () => this.run("again", () => this.backToWork());
+
+  save = (rules: Rules) =>
+    this.run("save", async () => {
+      const { current } = this;
+      const { id: mandateId, row } = current;
+      const changes = changesBetween(rulesOf(current), rules, current.worth);
+      if (Object.keys(changes).length > 0) await this.asOwner({ kind: "set-limits", mandateId, changes });
+      if (rules.strategy !== row.strategyKind) {
+        await stopAgentApi(mandateId);
+        await setStrategyApi(mandateId, rules.strategy);
+        if (row.agentRunning) await startAgentApi(mandateId);
+      }
+      await this.feed.refresh();
+      if (current.needsYou || current.status === "stopped") await this.backToWork();
+      this.set({ edit: null });
+    });
+
+  add = (amount: number) =>
+    this.run("add", () =>
+      this.asOwner({ kind: "deposit", mandateId: this.current.id, amount: toTokens(amount).toString() }));
+
+  take = (amount: number) =>
+    this.run("take", async () => {
+      const { id, worth } = this.current;
+      const tx = await this.asOwner({ kind: "withdraw", mandateId: id, amount: toTokens(amount).toString() });
+      this.set({ payout: { id, amount, by: "owner", fee: 0, sold: false, left: cents(worth - amount), tx } });
+    });
+
+  /** Closes the account. A fresh trade cannot be sold for 30 seconds, so this waits for it and then finishes. */
+  takeAll = () =>
+    this.run("take", async () => {
+      const { id, worth, inMarket } = this.current;
+      this.feed.choose(id);
+      const before = await this.walletBalance();
+      this.set({ waiting: inMarket > 0 ? "Selling the trade" : "Closing the account" });
+      const tx = await this.closeAccount(id);
+      const after = await this.walletBalance();
+      const amount = before !== null && after !== null ? cents(after - before) : worth;
+      this.set({ payout: { id, amount, by: "owner", fee: 0, sold: inMarket > 0, left: 0, tx } });
+    });
+
+  crash = () => this.run("crash", () => setScenarioApi("crash"));
+  rally = () => this.run("rally", () => setScenarioApi("rally"));
+  livePrice = () => this.run("live-price", () => setScenarioApi(null));
+
+  /** Sends a trade the Agent's own checks would never let out, so only the contract is left to say no. */
+  askForTooMuch = (amount: number) =>
+    this.run("too-much", () => forceOpenApi(this.current.id, toTokens(amount)));
+
+  silence = () =>
+    this.run("silence", async () => {
+      const { id } = this.current;
+      await setHeartbeatApi(false, id);
+      await stopAgentApi(id);
+    });
+
+  closeAsPasserBy = () =>
+    this.run("passer-by", async () => {
+      const { id, inMarket } = this.current;
+      const { returnedToOwner, bountyPaid, tx } = await unwindAsStrangerApi(id);
+      this.feed.choose(id);
+      const amount = cents(tokenAmountToNumber(returnedToOwner));
+      const fee = cents(tokenAmountToNumber(bountyPaid));
+      this.set({ payout: { id, amount, by: "passer-by", fee, sold: inMarket > 0, left: 0, tx } });
+    });
+
+  explainDecision = (decisionId: string) =>
+    this.run("explain", async () => this.feed.explain(await explainDecisionApi(this.current.id, decisionId)));
+
+  recall = (pool: ContractId) =>
+    this.loan("recall", { kind: "recall-idle", mandateId: this.current.id, pool, amount: "all" });
+  openLoan = (pool: ContractId, collateralAmount: string, borrowAmount: string) =>
+    this.loan("open-loan", { kind: "open-loan", mandateId: this.current.id, pool, collateralAmount, borrowAmount });
+  closeLoan = (topUp: string) =>
+    this.loan("close-loan", { kind: "close-loan", mandateId: this.current.id, topUp });
+  adoptLoan = (fromPool: ContractId, toPool: ContractId, debtLimit: string) =>
+    this.loan("adopt-loan", { kind: "adopt-loan", mandateId: this.current.id, fromPool, toPool, debtLimit });
+  refinance = (toPool: ContractId, receiver: ContractId) =>
+    this.run("refinance", async () =>
+      this.set({ loanTx: (await executeRefinanceApi(this.current.id, toPool, receiver)).tx }));
+
+  private loan(task: Task, action: OwnerActionPayload): Promise<boolean> {
+    return this.run(task, async () => this.set({ loanTx: await this.asOwner(action) }));
+  }
+
+  private get live(): boolean {
+    return this.view.state?.runMode === "live";
+  }
+
+  private get rows(): readonly StrategyRow[] {
+    return this.view.state?.strategies ?? [];
+  }
+
+  private get current(): Account {
+    const { current } = this.view.accounts;
+    if (!current) throw new Error("There is no agent yet");
+    return current;
+  }
+
+  private ownerAddress(): string {
+    const address = this.view.state?.owner?.address;
+    if (!address) throw new Error("No owner connected");
+    return address;
+  }
+
+  private async asOwner(action: OwnerActionPayload): Promise<TxRecord> {
+    const { tx, mandateId } = await submitOwnerAction(action, this.ownerAddress());
+    if (tx.status !== "SUCCESS") throw new Error(tx.error ?? "The transaction failed");
+    const { setup } = this.view;
+    if (action.kind === "deploy" && mandateId && setup) this.set({ setup: { ...setup, mandateId } });
+    return tx;
+  }
+
+  private async takeStep(step: SetupStep): Promise<unknown> {
+    const { draft, mandateId } = this.view.setup!;
+    switch (step) {
+      case "deploy":
+        return this.asOwner({ kind: "deploy", strategyKind: draft.strategy, limits: limitsOf(draft, this.live) });
+      case "deposit":
+        return this.asOwner({ kind: "deposit", mandateId: mandateId!, amount: toTokens(draft.deposit).toString() });
+      case "allow":
+        return this.asOwner({ kind: "set-mode", mandateId: mandateId!, to: "Normal" });
+      case "start":
+        return startAgentApi(mandateId!);
+    }
+  }
+
+  private async backToWork(): Promise<void> {
+    const { id: mandateId, status, row } = this.current;
+    if (status === "expired") {
+      await this.asOwner({ kind: "set-limits", mandateId, changes: { expiresInLedgers: RENEWED_LEDGERS } });
+    }
+    if (row.mode !== "Normal") await this.asOwner({ kind: "set-mode", mandateId, to: "Normal" });
+    if (!row.heartbeat.sending) await setHeartbeatApi(true, mandateId);
+    if (!row.agentRunning) await startAgentApi(mandateId);
+    await this.liftPrice();
+  }
+
+  /** Practice prices are scripted, and most strategies only buy a price that rises. */
+  private async liftPrice(): Promise<void> {
+    if (!this.live) await setScenarioApi("lift");
+  }
+
+  private async closeAccount(id: ContractId): Promise<TxRecord> {
+    for (;;) {
+      try {
+        const tx = await returnEverything(this.rowOf(id), this.ownerAddress());
+        if (tx.status !== "SUCCESS") throw new Error(tx.error ?? "The account was not closed");
+        return tx;
+      } catch (error) {
+        if (!/#721\b/.test(String(error))) throw error;
+        await this.untilUnlocked(id);
+      }
+    }
+  }
+
+  private async untilUnlocked(id: ContractId): Promise<void> {
+    for (;;) {
+      await pause(LOCK_POLL_MS);
+      await this.feed.refresh();
+      const { state } = this.view;
+      const unlocksAt = this.rowOf(id).position?.unlocksAt ?? 0;
+      const seconds = Math.ceil((unlocksAt - (state?.now ?? 0)) / (state?.clockSpeed ?? 1));
+      if (seconds < 0) return;
+      this.set({ waiting: `It can be sold in ${seconds + 1} s` });
+    }
+  }
+
+  private rowOf(id: ContractId): StrategyRow {
+    const row = this.rows.find(({ mandateId }) => mandateId === id);
+    if (!row) throw new Error("This agent is gone");
+    return row;
+  }
+
+  private async walletBalance(): Promise<number | null> {
+    const { ownerUsdcBalance } = await fetchConsoleMeta();
+    return ownerUsdcBalance === null ? null : tokenAmountToNumber(ownerUsdcBalance);
+  }
+
+  private async run(task: Task, work: () => Promise<unknown>): Promise<boolean> {
+    if (this.view.busy) return false;
+    this.set({ busy: task, failure: null, waiting: null });
+    try {
+      await work();
+      await this.feed.refresh();
+      return true;
+    } catch (error) {
+      const text = this.explain(error);
+      const { setup } = this.view;
+      this.set({ failure: { task, text }, setup: task === "setup" && setup ? { ...setup, failure: text } : setup });
+      await this.feed.refresh().catch(() => undefined);
+      return false;
+    } finally {
+      this.set({ busy: null, waiting: null });
+      this.feed.readMeta();
+    }
+  }
+
+  private explain(error: unknown): string {
+    const wallet = this.view.meta?.ownerUsdcBalance ?? null;
+    return plainError(error, { live: this.live, wallet: wallet === null ? null : tokenAmountToNumber(wallet) });
+  }
+
+  private set(change: Partial<OwnerView>): void {
+    this.view = { ...this.view, ...change };
+    for (const listener of this.listeners) listener();
+  }
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

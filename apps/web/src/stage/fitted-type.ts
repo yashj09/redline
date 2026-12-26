@@ -1,3 +1,5 @@
+import "./figure.css";
+
 /**
  * Type as a measure. A figure is fitted to an exact width and height: the size sets
  * the height, and the font's width axis fills the row.

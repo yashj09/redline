@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import type { History } from "@/practice/history";
 import { ResultLine } from "@/practice/result-line";
 import { signedUsd } from "@/stage/money";
@@ -10,8 +11,13 @@ function agentTime(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+interface OnItsOwnProps {
+  readonly history: History;
+  readonly onNearApp: () => void;
+}
+
 /** What the Agent does when nobody touches it. */
-export function OnItsOwn({ history }: { readonly history: History }) {
+export function OnItsOwn({ history, onNearApp }: OnItsOwnProps) {
   const result = history.samples.at(-1)?.result ?? 0;
   const latest = history.acts.slice(-LATEST).reverse();
 
@@ -30,11 +36,7 @@ export function OnItsOwn({ history }: { readonly history: History }) {
         <ResultLine history={history} />
       </div>
       <p className="mt-10 mb-3 text-sm text-muted-foreground">
-        Times are the agent’s own clock, in minutes and seconds. Every decision, including doing nothing, is in{" "}
-        <a className="link" href="#details">
-          Details
-        </a>
-        .
+        Times are the agent’s own clock, in minutes and seconds.
       </p>
       <h3 className="sr-only">The last things the agent did</h3>
       <ol className="min-h-52 border-t-8 border-foreground">
@@ -50,6 +52,12 @@ export function OnItsOwn({ history }: { readonly history: History }) {
         ))}
         {latest.length === 0 && <li className="py-4 text-muted-foreground">Nothing yet. It is reading the price.</li>}
       </ol>
+      <div className="mt-8 flex flex-wrap items-center gap-x-8 gap-y-3" onPointerEnter={onNearApp}>
+        <Button size="go" nativeButton={false} render={<a href="#home" />}>
+          Open your agent
+        </Button>
+        <p className="max-w-[31rem] text-lede text-pretty">Move its line, stop it, or take the money out.</p>
+      </div>
     </Section>
   );
 }

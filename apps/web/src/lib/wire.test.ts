@@ -1,15 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   formatPrice18,
-  formatSignedUsdc,
-  formatUsdc,
   parseConsoleState,
   parseDecisionView,
   parsePrice18,
   parseStrategyOption,
   parseTokenAmount,
   parseUnwindResult,
-  parseUsdcInputToTokenAmount,
 } from "./wire.js";
 
 const VALID_OWNER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -135,7 +132,7 @@ describe("web wire parse module", () => {
     expect(decision.equity).toBe(188_000_000n);
     expect(decision.price).toBe(102_000_000_000_000_000n);
     expect(decision.scenario).toBe("crash");
-    expect(decision.intentSummary).toBe("set_mode(ReduceOnly)");
+    expect(decision.intentTo).toBe("ReduceOnly");
     expect(decision.txHash).toBe(VALID_HASH);
     expect(decision.txStatus).toBe("FAILED");
     expect(decision.outcomeError).toContain("ModeForbids");
@@ -171,12 +168,7 @@ describe("web wire parse module", () => {
     ).toThrow();
   });
 
-  it("formats and parses USDC and Price18 values without float drift", () => {
-    expect(parseUsdcInputToTokenAmount("20")).toBe(200_000_000n);
-    expect(parseUsdcInputToTokenAmount("0.1")).toBe(1_000_000n);
-    expect(formatUsdc(parseTokenAmount(200_000_000n), 2)).toBe("20.00 USDC");
-    expect(formatSignedUsdc(parseTokenAmount(-12_500_000n), 2)).toBe("-1.25 USDC");
-    expect(formatSignedUsdc(parseTokenAmount(5_000_000n), 2)).toBe("+0.50 USDC");
+  it("cuts a price instead of rounding it up", () => {
     expect(formatPrice18(parsePrice18("123450000000000000"), 4)).toBe("$0.1234");
   });
 });
@@ -206,6 +198,8 @@ it("carries what a trade really filled, in practice and on testnet", () => {
   const landed = { kind: "submitted", txHash: VALID_HASH, status: "SUCCESS" };
   expect(parseDecisionView({ ...sold, outcome: { ...landed, ...filled } }).fill).toEqual(fill);
 
+  expect(parseDecisionView({ ...bought, outcome: landed })).toMatchObject({ asked: 100_000_000n, intentSide: "long" });
+  expect(parseDecisionView({ ...sold, outcome: landed })).not.toHaveProperty("asked");
   expect(parseDecisionView({ ...sold, outcome: landed })).not.toHaveProperty("fill");
   const switched = { ...TRADE, intent: { kind: "set-mode", to: "Stopped" } };
   expect(parseDecisionView({ ...switched, outcome: { kind: "simulated", fillPrice: filled.fillPrice } }))

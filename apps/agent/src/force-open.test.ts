@@ -1,3 +1,4 @@
+import { parseContractId } from "@redline/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startPractice, type Practice } from "./practice.test-utils.js";
 
@@ -45,6 +46,26 @@ describe("paper force-open", () => {
     expect((await forceOpen({ leverageBps: 50_001 })).body.contractErrorCode).toBe(8);
     expect((await forceOpen({ notional: "80000000", leverageBps: 50_000 })).body.contractErrorCode).toBeNull();
     expect(practice.row().position).toMatchObject({ notional: 80_000_000n, margin: 16_000_000n });
+  });
+
+  it("logs a refusal and a fill with the agent's own decisions, and leaves out the holds on request", async () => {
+    await practice.post("/api/agent/start", { mandateId });
+    await forceOpen({ notional: "500000000" });
+    await forceOpen();
+    await practice.pass(20);
+
+    const id = parseContractId(mandateId);
+    const acted = practice.engine.getDecisions(id, 100, true);
+    expect(acted).toMatchObject([
+      { intent: { kind: "open", notional: "100000000" }, outcome: { kind: "simulated", fillNotional: "100000000" } },
+      {
+        intent: { kind: "open", notional: "500000000" },
+        verdict: { kind: "blocked", by: "chain", reason: "Contract error #7 OrderTooLarge" },
+        outcome: { kind: "skipped" },
+      },
+    ]);
+    expect(practice.engine.getDecisions(id, 100).length).toBeGreaterThan(acted.length);
+    expect(practice.engine.getDecisions(id, 1, true)).toEqual(acted.slice(0, 1));
   });
 
   it("opens 10 USDC on 3 USDC of margin by default", async () => {

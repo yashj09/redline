@@ -40,11 +40,17 @@
   --card-foreground: var(--foreground);
   --popover: var(--background);
   --popover-foreground: var(--foreground);
-  --chart-1: var(--foreground);
-  --chart-2: #8b8c90;
   --radius: 0rem;
 
+  /* What the owner types into. */
+  --field: #ffffff;
+
   --gutter: max(3rem, (100vw - 1680px) / 2);
+
+  /* The owner's app uses three sizes of type, and only these. */
+  --headline: clamp(2.75rem, 4.2vw, 4.25rem);
+  --read: 1.25rem;
+  --note: 0.9375rem;
 }
 
 @media (max-width: 1000px) {
@@ -56,6 +62,9 @@
 @media (max-width: 760px) {
   :root {
     --gutter: 1.125rem;
+    --headline: clamp(1.75rem, 8.97vw, 2.1875rem);
+    --read: 1.0625rem;
+    --note: 0.875rem;
   }
 }
 
@@ -83,8 +92,7 @@
   --color-ring: var(--ring);
   --color-line: var(--line);
   --color-brake: var(--brake);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
+  --color-field: var(--field);
 
   --radius-sm: var(--radius);
   --radius-md: var(--radius);
@@ -93,6 +101,19 @@
   --radius-4xl: var(--radius);
 
   --spacing-gutter: var(--gutter);
+
+  --text-headline: var(--headline);
+  --text-headline--line-height: 1;
+  --text-headline--letter-spacing: -0.045em;
+  --text-headline--font-weight: 760;
+
+  --text-read: var(--read);
+  --text-read--line-height: 1.4;
+  --text-read--letter-spacing: -0.012em;
+
+  --text-note: var(--note);
+  --text-note--line-height: 1.4;
+  --text-note--letter-spacing: 0;
 }
 
 @theme {

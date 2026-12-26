@@ -90,16 +90,22 @@ export interface SerializedDecisionSummary {
   };
 }
 
+/** Oldest first. With `acted`, looks past every hold, so a quiet day does not hide its trades. */
 export function readRecentDecisions(
   filePath: string,
   limit = 10,
+  acted = false,
 ): SerializedDecisionSummary[] {
   if (!existsSync(filePath)) return [];
   const raw = readFileSync(filePath, "utf8").trim();
   if (!raw) return [];
   const lines = raw.split(/\r?\n/);
-  const slice = lines.slice(Math.max(0, lines.length - limit));
-  return slice.map((line) => JSON.parse(line) as SerializedDecisionSummary);
+  const found: SerializedDecisionSummary[] = [];
+  for (let i = lines.length - 1; i >= 0 && found.length < limit; i -= 1) {
+    const decision = JSON.parse(lines[i]!) as SerializedDecisionSummary;
+    if (!acted || decision.intent.kind !== "hold") found.push(decision);
+  }
+  return found.reverse();
 }
 
 export function readLatestSignedReport(decisionsOrReportPath: string): SignedReportRecord | null {

@@ -285,7 +285,8 @@ async function route(engine: AgentEngine, request: ApiRequest): Promise<ApiReply
     const limitParam = request.query.get("limit");
     const mandateId = mandateParam ? parseContractId(mandateParam) : undefined;
     const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
-    return reply(200, engine.getDecisions(mandateId, Number.isFinite(limit) ? limit : 100));
+    const acted = request.query.get("acted") === "true";
+    return reply(200, engine.getDecisions(mandateId, Number.isFinite(limit) ? limit : 100, acted));
   }
 
   if (method === "GET" && path === "/api/report/latest") {

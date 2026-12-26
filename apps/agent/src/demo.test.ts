@@ -172,6 +172,39 @@ describe("paper demo at 10x", () => {
   });
 });
 
+describe("starting the demo again", () => {
+  const ids = (p: Practice) => p.engine.getState().strategies.map(({ mandateId }) => mandateId);
+
+  it("keeps an agent the owner set up, its owner and its money", async () => {
+    const p = await open();
+    await p.post("/api/demo/owner");
+    await p.pass(1);
+    const { mandateId: own } = (await p.post("/api/owner/actions", { kind: "deploy", strategyKind: "breakout" })).body;
+    await p.post("/api/owner/actions", { kind: "deposit", mandateId: own, amount: "50000000" });
+    const wallet = p.ownerBalance();
+    const owner = p.engine.getState().owner;
+
+    const { mandateId: first } = (await start(p)).body;
+    expect(ids(p)).toEqual([own, first]);
+    const { mandateId: second } = (await start(p)).body;
+    expect(ids(p)).toEqual([own, second]);
+
+    expect(p.row()).toMatchObject({ mandateId: own, equity: 50_000_000n });
+    expect(p.engine.getState().owner).toEqual(owner);
+    expect(p.ownerBalance()).toBe(wallet);
+    expect((await p.post("/api/owner/actions", { kind: "withdraw", mandateId: own, amount: "all" })).status).toBe(200);
+  });
+
+  it("keeps a demo agent once the owner has changed it", async () => {
+    const p = await open();
+    const { mandateId } = (await start(p)).body;
+    await p.post("/api/owner/actions", { kind: "set-limits", mandateId, changes: { maxPositionNotional: "300000000" } });
+    const { mandateId: next } = (await start(p)).body;
+    expect(ids(p)).toEqual([mandateId, next]);
+    expect(p.row()).toMatchObject({ agentRunning: true, limits: { maxPositionNotional: 300_000_000n } });
+  });
+});
+
 it("makes the same decisions at the same Agent times at 1x and at 10x", async () => {
   async function run(speed: number) {
     const p = await open(speed);

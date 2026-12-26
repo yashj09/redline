@@ -1,6 +1,6 @@
 import type { ContractAnswer } from "../lib/contract-check";
-import type { ConsoleState } from "../lib/wire";
-import { newRun, reduce, type Command, type StageEvent, type StageState } from "../stage/machine";
+import { tokenAmountToNumber, type ConsoleState } from "../lib/wire";
+import { LIMIT, newRun, reduce, type Command, type StageEvent, type StageState } from "../stage/machine";
 import type { MoveAction } from "../stage/move-rules";
 import { sceneOf, type Scene } from "../stage/scene";
 import { EMPTY_HISTORY, recordDecision, recordState, type History } from "./history";
@@ -63,13 +63,24 @@ export class PracticeStore {
   cancel = (): void => void this.dispatch({ type: "cancel" });
   try = (amount: number): void => void this.dispatch({ type: "try", amount });
 
+  /** The visitor is back on the page. Their agent carries on, unless they closed it or moved its line meanwhile. */
+  resume = (): void => {
+    const { mandate, trouble } = this.stage;
+    const row = this.engine?.strategies.find(({ mandateId }) => mandateId === mandate);
+    if (!mandate) {
+      if (trouble) void this.start();
+    } else if (!row || row.lifecycle !== "Active" || tokenAmountToNumber(row.limits.maxPositionNotional) !== LIMIT) {
+      void this.start();
+    }
+  };
+
   start = async (): Promise<void> => {
     this.dispatch({ type: "start" });
     const { run } = this.stage;
     try {
       const link = await this.connect();
       const { mandate, state } = await link.start();
-      if (this.dispatch({ type: "started", run, mandate })) this.hear({ state, decisions: [] });
+      if (this.dispatch({ type: "started", run, mandate })) this.hear({ state });
     } catch {
       this.dispatch({ type: "start-failed", run });
     }
@@ -102,7 +113,7 @@ export class PracticeStore {
     return this.link;
   }
 
-  private hear({ state, decisions }: EngineNews): void {
+  private hear({ state, decision }: EngineNews): void {
     if (state) {
       this.engine = state;
       // The engine may have replaced the account under us, so the stage picks which one to follow.
@@ -110,7 +121,7 @@ export class PracticeStore {
       const { mandate } = this.stage;
       if (mandate) this.history = recordState(this.history, state, mandate);
     }
-    for (const decision of decisions) this.history = recordDecision(this.history, decision);
+    if (decision) this.history = recordDecision(this.history, decision);
     this.refresh();
   }
 

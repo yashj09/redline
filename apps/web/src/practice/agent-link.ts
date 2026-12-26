@@ -8,19 +8,15 @@ import {
 } from "@/lib/wire";
 import type { Payout } from "@/stage/machine";
 
-/** The engine sends a trade's money and its position as two states a moment apart. Only the second is right. */
-const SETTLE_MS = 40;
-
-export interface EngineNews {
-  readonly state: ConsoleState | null;
-  readonly decisions: readonly DecisionView[];
-}
+export type EngineNews =
+  | { readonly state: ConsoleState; readonly decision?: undefined }
+  | { readonly state?: undefined; readonly decision: DecisionView };
 
 /** Everything the stage needs from the practice Agent. */
 export interface AgentLink {
   start(): Promise<{ readonly mandate: ContractId; readonly state: ConsoleState }>;
   crash(): Promise<void>;
-  kill(): Promise<void>;
+  kill(mandate: ContractId): Promise<void>;
   restart(mandate: ContractId): Promise<void>;
   close(mandate: ContractId): Promise<Payout>;
   follow(onNews: (news: EngineNews) => void): () => void;
@@ -33,7 +29,10 @@ export async function openAgentLink(): Promise<AgentLink> {
   return {
     start: api.startDemoApi,
     crash: () => api.setScenarioApi("crash"),
-    kill: api.killDemoAgentApi,
+    async kill(mandate) {
+      await api.setHeartbeatApi(false, mandate);
+      await api.stopAgentApi(mandate);
+    },
     async restart(mandate) {
       const { owner } = await api.fetchConsoleState();
       if (!owner) throw new Error("The practice account has no owner");
@@ -47,32 +46,10 @@ export async function openAgentLink(): Promise<AgentLink> {
     },
     follow(onNews) {
       const events = openAgentEvents();
-      let state: ConsoleState | null = null;
-      let decisions: DecisionView[] = [];
-      let timer: ReturnType<typeof setTimeout> | null = null;
-
-      const flush = () => {
-        timer = null;
-        const news = { state, decisions };
-        state = null;
-        decisions = [];
-        onNews(news);
-      };
-      const later = () => {
-        timer ??= setTimeout(flush, SETTLE_MS);
-      };
-      events.addEventListener("state", (event) => {
-        state = parseConsoleState(JSON.parse((event as MessageEvent<string>).data));
-        later();
-      });
-      events.addEventListener("decision", (event) => {
-        decisions.push(parseDecisionView(JSON.parse((event as MessageEvent<string>).data)));
-        later();
-      });
-      return () => {
-        if (timer) clearTimeout(timer);
-        events.close();
-      };
+      const read = (event: Event): unknown => JSON.parse((event as MessageEvent<string>).data);
+      events.addEventListener("state", (event) => onNews({ state: parseConsoleState(read(event)) }));
+      events.addEventListener("decision", (event) => onNews({ decision: parseDecisionView(read(event)) }));
+      return () => events.close();
     },
   };
 }

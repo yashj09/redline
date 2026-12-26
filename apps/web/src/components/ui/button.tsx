@@ -29,6 +29,12 @@ const buttonVariants = cva(
         sm: "h-9 gap-1.5 px-3 text-sm [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-13 gap-2 px-6 text-lg",
         move: "h-full w-full min-w-0 justify-center gap-0.5 border-0 px-(--move-padding) text-(length:--move-text) leading-[1.05]",
+        /** The one thing a screen asks for. */
+        go: "min-h-14 px-7 text-(length:--read) leading-[1.4] font-[680] tracking-[-0.02em] md:min-h-15",
+        /** One of the choices in an `ActionBar`. */
+        bar: "min-h-14 w-full min-w-0 justify-center gap-0.5 border-0 px-4 py-2.5 text-(length:--read) leading-tight font-[680] tracking-[-0.02em] md:min-h-15 md:px-5.5 md:py-3.5",
+        /** Inside, or next to, a line of text. The padding makes it easy to tap. */
+        inline: "-my-2.5 h-auto border-0 px-0 py-2.5 text-[length:inherit] font-semibold tracking-[inherit]",
         text: "h-11 border-0 px-0 text-[0.9375rem] font-normal",
         icon: "size-11",
         "icon-xs": "size-8 [&_svg:not([class*='size-'])]:size-3",
@@ -52,6 +58,7 @@ function Button({
   return (
     <ButtonPrimitive
       data-slot="button"
+      data-size={size}
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
     />
