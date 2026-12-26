@@ -14,6 +14,7 @@ import type {
   ContractId,
   Lifecycle,
   LossLimits,
+  LossUsage,
   Mode,
   Price18,
   PriceSourceKind,
@@ -43,6 +44,22 @@ export interface PositionRow {
   readonly entryPrice: Price18;
   readonly unrealizedPnl: TokenAmount;
   readonly unlocksAt: UnixSeconds;
+}
+
+export interface LimitsView extends LossLimits {
+  readonly maxOrderNotional: TokenAmount;
+  readonly maxPositionNotional: TokenAmount;
+  readonly maxLeverageBps: Bps;
+  readonly heartbeatLedgers: number;
+  readonly expiresAtLedger: number;
+  readonly unwindBounty: TokenAmount;
+}
+
+/** How much of the limits is in use. */
+export interface UsageView extends LossUsage {
+  /** Open notional across all positions. */
+  readonly inMarket: TokenAmount;
+  readonly leverageBps: number;
 }
 
 export type StrategyHealth = "ok" | "warning" | "critical" | "flat";
@@ -157,6 +174,8 @@ export interface StrategyRow {
   readonly pnl: TokenAmount;
   readonly position: PositionRow | null;
   readonly health: StrategyHealth;
+  readonly limits: LimitsView;
+  readonly usage: UsageView;
   readonly heartbeat: HeartbeatView;
   readonly agentRunning: boolean;
   readonly agentStatus: AgentStatus;
@@ -185,6 +204,9 @@ export interface TxRecord {
 export interface ConsoleState {
   readonly network: "testnet";
   readonly runMode: RunMode;
+  /** The Agent's own time. It runs `clockSpeed` times as fast as real time. */
+  readonly now: UnixSeconds;
+  readonly clockSpeed: number;
   readonly owner: { readonly address: AccountId; readonly kind: OwnerSignerKind } | null;
   readonly strategies: readonly StrategyRow[];
   readonly feed: FeedView | null;

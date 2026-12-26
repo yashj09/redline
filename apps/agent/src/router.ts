@@ -21,6 +21,7 @@ import {
   defaultLimitsForm,
   StrategyConflict,
   type AgentEngine,
+  type ForceOpenOrder,
 } from "./engine.js";
 import type { LimitsForm, OwnerAction } from "./types.js";
 
@@ -64,6 +65,17 @@ function parseModeField(raw: unknown): Mode {
     throw new HttpError(400, `Invalid mode: ${String(raw)}`);
   }
   return raw as Mode;
+}
+
+function parseForceOpenOrder(body: Record<string, unknown>): ForceOpenOrder {
+  const notional =
+    body.notional === undefined
+      ? undefined
+      : parseTokenAmount(body.notional as string | number | bigint);
+  const leverageBps = body.leverageBps === undefined ? undefined : parseBps(body.leverageBps as number);
+  if (notional !== undefined && notional <= 0n) throw new HttpError(400, "notional must be positive");
+  if (leverageBps === 0) throw new HttpError(400, "leverageBps must be positive");
+  return { notional, leverageBps };
 }
 
 function parseLimitsFormBody(raw: unknown): LimitsForm {
@@ -250,6 +262,16 @@ async function route(engine: AgentEngine, request: ApiRequest): Promise<ApiReply
     return reply(200, result);
   }
 
+  if (method === "POST" && path === "/api/demo/start") {
+    const mandateId = await engine.startDemo();
+    return reply(200, { mandateId, state: engine.getState() });
+  }
+
+  if (method === "POST" && path === "/api/demo/kill-agent") {
+    await engine.killDemoAgent();
+    return reply(200, { ok: true, state: engine.getState() });
+  }
+
   if (method === "POST" && path === "/api/owner/connect") {
     const body = await request.readBody();
     if (typeof body.address !== "string") {
@@ -363,7 +385,7 @@ async function route(engine: AgentEngine, request: ApiRequest): Promise<ApiReply
     if (typeof body.mandateId !== "string") {
       throw new HttpError(400, "mandateId is required");
     }
-    const result = await engine.forceOpen(parseContractId(body.mandateId));
+    const result = await engine.forceOpen(parseContractId(body.mandateId), parseForceOpenOrder(body));
     return reply(200, result);
   }
 

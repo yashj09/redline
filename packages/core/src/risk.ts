@@ -31,14 +31,40 @@ export interface RiskRuleHit {
   readonly reason: string;
 }
 
-export interface RiskEvaluation {
+export interface RiskEvaluation extends LossUsage {
   readonly state: RiskState;
   readonly hits: readonly RiskRuleHit[];
   readonly requiredMode: Mode;
   readonly intent: Extract<Intent, { kind: "set-mode" }> | null;
   readonly rationale: string;
-  readonly drawdownBps: number;
+}
+
+/** How much of the loss limits is used up. */
+export interface LossUsage {
   readonly dailyLoss: TokenAmount;
+  readonly drawdownBps: number;
+}
+
+/** Moves the baselines on to this equity and measures the loss against them. */
+export function measureLoss(
+  state: RiskState,
+  equity: TokenAmount,
+  now: UnixSeconds,
+): LossUsage & Pick<RiskState, "highWaterMark" | "dayStartUtcDay" | "dayStartEquity"> {
+  const currentDay = utcDayOf(now);
+  const rolledDay = currentDay > state.dayStartUtcDay;
+  const dayStartEquity = rolledDay ? equity : state.dayStartEquity;
+  const highWaterMark = equity > state.highWaterMark ? equity : state.highWaterMark;
+  return {
+    highWaterMark,
+    dayStartUtcDay: rolledDay ? currentDay : state.dayStartUtcDay,
+    dayStartEquity,
+    drawdownBps:
+      highWaterMark > 0n && equity < highWaterMark
+        ? Number(((highWaterMark - equity) * BPS_DENOM) / highWaterMark)
+        : 0,
+    dailyLoss: parseTokenAmount(dayStartEquity > equity ? dayStartEquity - equity : 0n),
+  };
 }
 
 export interface RiskEngineOptions {
@@ -161,25 +187,14 @@ export function evaluateRisk(
 ): RiskEvaluation {
   const staleAfterSeconds = options.staleAfterSeconds ?? DEFAULT_STALE_FEED_SECONDS;
   const base = prev ?? initRiskState(obs.equity, now);
-
-  const currentDay = utcDayOf(now);
-  const rolledDay = currentDay > base.dayStartUtcDay;
-  const dayStartUtcDay = rolledDay ? currentDay : base.dayStartUtcDay;
-  const dayStartEquity = rolledDay ? obs.equity : base.dayStartEquity;
-  const highWaterMark = obs.equity > base.highWaterMark ? obs.equity : base.highWaterMark;
-
-  const drawdownBps =
-    highWaterMark > 0n && obs.equity < highWaterMark
-      ? Number(((highWaterMark - obs.equity) * BPS_DENOM) / highWaterMark)
-      : 0;
-  const dailyLossBig = dayStartEquity > obs.equity ? dayStartEquity - obs.equity : 0n;
+  const { drawdownBps, dailyLoss, ...baselines } = measureLoss(base, obs.equity, now);
 
   const ctx: RuleContext = {
     obs,
     limits,
     now,
     drawdownBps,
-    dailyLoss: dailyLossBig,
+    dailyLoss,
     prevLossTripped: base.lossTripped,
     staleAfterSeconds,
   };
@@ -201,9 +216,7 @@ export function evaluateRisk(
   const isFresh = now - obs.tick.observedAt <= staleAfterSeconds;
 
   const nextState: RiskState = {
-    highWaterMark,
-    dayStartUtcDay,
-    dayStartEquity,
+    ...baselines,
     lossTripped: nextLossTripped,
     lastFreshTickAt: isFresh ? obs.tick.observedAt : base.lastFreshTickAt,
   };
@@ -215,7 +228,7 @@ export function evaluateRisk(
   const rationale =
     hits.length > 0
       ? `risk rule(s): ${hits.map((h) => h.reason).join("; ")}`
-      : `risk ok (drawdown=${drawdownBps} bps, dailyLoss=${(Number(dailyLossBig) / 1e7).toFixed(4)} USDC)`;
+      : `risk ok (drawdown=${drawdownBps} bps, dailyLoss=${(Number(dailyLoss) / 1e7).toFixed(4)} USDC)`;
 
   return {
     state: nextState,
@@ -224,7 +237,7 @@ export function evaluateRisk(
     intent,
     rationale,
     drawdownBps,
-    dailyLoss: parseTokenAmount(dailyLossBig),
+    dailyLoss,
   };
 }
 

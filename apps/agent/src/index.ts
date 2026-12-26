@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Clock } from "@redline/core";
 import { AgentEngine } from "./engine.js";
 import { createAgentHttpServer } from "./server.js";
 
@@ -42,7 +43,12 @@ function parseArgs(argv: readonly string[]): { mode: "paper" | "live"; port: num
 
 async function main(): Promise<void> {
   const { mode, port } = parseArgs(process.argv.slice(2));
-  const engine = new AgentEngine({ repoRoot, runMode: mode });
+  const speed = process.env.REDLINE_CLOCK_SPEED?.trim();
+  const engine = new AgentEngine({
+    repoRoot,
+    runMode: mode,
+    ...(speed ? { clock: new Clock(Number(speed)) } : {}),
+  });
   await engine.init();
 
   const server = createAgentHttpServer(engine);
@@ -53,7 +59,7 @@ async function main(): Promise<void> {
 
   const meta = engine.getMeta();
   console.log(
-    `[redline-agent] listening on http://127.0.0.1:${port} (mode=${mode}, agent=${meta.agentAddress}, market=${meta.market})`,
+    `[redline-agent] listening on http://127.0.0.1:${port} (mode=${mode}, speed=${engine.getState().clockSpeed}x, agent=${meta.agentAddress}, market=${meta.market})`,
   );
 
   const shutdown = async () => {

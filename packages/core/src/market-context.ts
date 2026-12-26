@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
+import { Clock } from "./clock.js";
 import {
   parseRate18, parseTokenAmount, parseUnixSeconds,
   type ContractId, type MarketContextNeeds, type MarketContextSource, type PerpMarketSnapshot,
   type RunMode, type SidePair, type SpotQuote, type UnixSeconds,
 } from "./domain.js";
 import { MAINNET_MARKET, ReadOnlyRpc } from "./mainnet.js";
+import { PacedReading } from "./paced-reading.js";
 import { decimalToPrice18, HORIZON_XLM_USDC_ORDERBOOK_URL, parseHorizonOrderBook } from "./prices/index.js";
 import { RpcHttpError } from "./stellar.js";
 
@@ -41,42 +43,43 @@ interface ContextOptions {
   needs?: MarketContextNeeds;
   fetchFn?: typeof fetch;
   onError?: (err: unknown) => void;
+  clock?: Clock;
 }
 
 function online(
   network: PerpMarketSnapshot["network"],
-  { market, needs: defaultNeeds = ALL_NEEDS, fetchFn = fetch, onError }: ContextOptions,
+  { market, needs: defaultNeeds = ALL_NEEDS, fetchFn = fetch, onError, clock = new Clock() }: ContextOptions,
 ): MarketContextSource {
   const rpc = new ReadOnlyRpc(network, fetchFn);
-  let spot: SpotQuote | null = null;
-  let perp: PerpMarketSnapshot | null = null;
+  const spot = new PacedReading<SpotQuote>(clock);
+  const perp = new PacedReading<PerpMarketSnapshot>(clock);
+  async function latestOf<T extends SpotQuote | PerpMarketSnapshot>(
+    reading: PacedReading<T>, read: () => Promise<T>,
+  ): Promise<T | null> {
+    if (!reading.due) return reading.current();
+    return reading.refresh(read).catch((err) => {
+      onError?.(err);
+      return reading.current();
+    });
+  }
   return {
-    async latest(tick, callNeeds) {
-      const want = callNeeds ?? defaultNeeds;
-      if (!want.spot && !want.perp) {
-        return { spot: null, perp: null };
-      }
-      const observedAt = parseUnixSeconds(Math.floor(Date.now() / 1000));
-      const tasks: Promise<void>[] = [];
-      if (want.spot) {
-        tasks.push((async () => {
+    async latest(tick, needs = defaultNeeds) {
+      const observedAt = clock.now();
+      const [spotQuote, perpSnapshot] = await Promise.all([
+        needs.spot ? latestOf(spot, async () => {
           const res = await fetchFn(HORIZON_XLM_USDC_ORDERBOOK_URL, { signal: AbortSignal.timeout(4000) });
           if (!res.ok) throw new RpcHttpError(res.status, `SDEX order book HTTP ${res.status}`);
           const { bid, ask } = parseHorizonOrderBook(await res.json(), tick.feedId, observedAt);
-          spot = { venue: "sdex", observedAt, bid, ask };
-        })());
-      }
-      if (want.perp) {
-        tasks.push((async () => {
+          return { venue: "sdex", observedAt, bid, ask };
+        }) : null,
+        needs.perp ? latestOf(perp, async () => {
           const [data, config] = await Promise.all([
             rpc.simulate(market, "get_market_data"), rpc.simulate(market, "get_config"),
           ]);
-          perp = snapshot(market, network, observedAt, data, config);
-        })());
-      }
-      const results = await Promise.allSettled(tasks);
-      for (const result of results) if (result.status === "rejected") onError?.(result.reason);
-      return { spot: want.spot ? spot : null, perp: want.perp ? perp : null };
+          return snapshot(market, network, observedAt, data, config);
+        }) : null,
+      ]);
+      return { spot: spotQuote, perp: perpSnapshot };
     },
   };
 }

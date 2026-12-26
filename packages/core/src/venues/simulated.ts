@@ -9,6 +9,7 @@ import {
   type IdleSupply,
   type Intent,
   type Lifecycle,
+  type Limits,
   type LoanSnapshot,
   type Mandate,
   type Mode,
@@ -20,6 +21,7 @@ import {
   type Venue,
   type VenueAdapter,
 } from "../domain.js";
+import { SimulationError, formatContractError } from "../stellar.js";
 import { ZENEX_DEFAULT_EXEC_FEE, ZENEX_DEFAULT_NOTIONAL_LOCK_SEC } from "./zenex.js";
 
 export interface SimulatedVenueOptions {
@@ -30,6 +32,15 @@ export interface SimulatedVenueOptions {
   readonly initialLoan?: LoanSnapshot | null;
   readonly execFee?: TokenAmount;
   readonly notionalLockSeconds?: number;
+  /** Enforces Mandate expiry. A replay has no ledgers and leaves it out. */
+  readonly currentLedger?: () => number;
+}
+
+const LEVERAGE_BPS_DENOM = 10_000n;
+
+/** The error the deployed Mandate would fail simulation with. Codes are `MandateError` in the contract. */
+function mandateError(code: number): SimulationError {
+  return new SimulationError(`Contract error ${formatContractError(code)}`, `Error(Contract, #${code})`);
 }
 
 export class SimulatedVenueAdapter implements VenueAdapter {
@@ -39,6 +50,7 @@ export class SimulatedVenueAdapter implements VenueAdapter {
   private currentLifecycle: Lifecycle;
   private readonly execFee: bigint;
   private readonly notionalLockSeconds: number;
+  private readonly currentLedger?: () => number;
   private readonly openPositions = new Map<Side, PositionView>();
   private readonly idleSupplyMap = new Map<ContractId, bigint>();
   private activeLoan: LoanSnapshot | null;
@@ -51,6 +63,7 @@ export class SimulatedVenueAdapter implements VenueAdapter {
     this.activeLoan = options.initialLoan ?? null;
     this.execFee = options.execFee ?? ZENEX_DEFAULT_EXEC_FEE;
     this.notionalLockSeconds = options.notionalLockSeconds ?? ZENEX_DEFAULT_NOTIONAL_LOCK_SEC;
+    this.currentLedger = options.currentLedger;
   }
 
   get idleBalance(): TokenAmount {
@@ -160,8 +173,36 @@ export class SimulatedVenueAdapter implements VenueAdapter {
     return out;
   }
 
+  /** Applies the checks of `execute_open` in contracts/mandate/src/lib.rs, in its order. */
+  private checkOpen(limits: Limits, intent: Extract<Intent, { kind: "open" }>): void {
+    const { notional, margin, fundFrom } = intent;
+    if (this.currentLifecycle !== "Active") throw mandateError(3);
+    if (this.currentMode !== "Normal") throw mandateError(4);
+    if (this.currentLedger && this.currentLedger() >= limits.expiresAtLedger) throw mandateError(10);
+    if (!limits.venues.some((v) => v.kind === "perp" && v.market === intent.market)) throw mandateError(6);
+    if (notional <= 0n) throw mandateError(12);
+    if (notional > limits.maxOrderNotional) throw mandateError(7);
+    if (margin <= 0n || notional * LEVERAGE_BPS_DENOM > margin * BigInt(limits.maxLeverageBps)) {
+      throw mandateError(8);
+    }
+
+    const required = margin + this.execFee;
+    if (fundFrom) {
+      const supplied = this.idleSupplyMap.get(fundFrom);
+      if (supplied === undefined) throw mandateError(6);
+      if (required > this.balance + supplied) throw mandateError(14);
+    } else if (required > this.balance) {
+      // The Mandate has no check here. The token contract fails the margin transfer.
+      throw new SimulationError(`Token transfer failed: need ${required}, have ${this.balance}`, "");
+    }
+
+    // The contract checks this after the fill, then reverts the fill.
+    const held = this.openPositions.get(intent.side)?.notional ?? 0n;
+    if (held + notional > limits.maxPositionNotional) throw mandateError(9);
+  }
+
   async execute(
-    _mandate: Mandate,
+    mandate: Mandate,
     intent: Exclude<Intent, { kind: "hold" }>,
     tick: PriceTick,
   ): Promise<Outcome> {
@@ -218,28 +259,15 @@ export class SimulatedVenueAdapter implements VenueAdapter {
     }
 
     if (intent.kind === "open") {
-      if (this.currentLifecycle !== "Active" || this.currentMode !== "Normal") {
-        throw new Error(`Simulated Mandate forbids open in mode=${this.currentMode}`);
-      }
-      if (intent.market !== this.venue.market) {
-        throw new Error(`Simulated Mandate: market ${intent.market} not allowed`);
-      }
+      this.checkOpen(mandate.limits, intent);
       const required = intent.margin + this.execFee;
       if (intent.fundFrom && required > this.balance) {
         const cur = this.idleSupplyMap.get(intent.fundFrom) ?? 0n;
         const shortfall = required - this.balance;
-        const pull = shortfall <= cur ? shortfall : cur;
-        if (pull > 0n) {
-          const next = cur - pull;
-          if (next <= 0n) this.idleSupplyMap.delete(intent.fundFrom);
-          else this.idleSupplyMap.set(intent.fundFrom, next);
-          this.balance += pull;
-        }
-      }
-      if (required > this.balance) {
-        throw new Error(
-          `Simulated Mandate insufficient balance: need ${required}, have ${this.balance}`,
-        );
+        const next = cur - shortfall;
+        if (next <= 0n) this.idleSupplyMap.delete(intent.fundFrom);
+        else this.idleSupplyMap.set(intent.fundFrom, next);
+        this.balance += shortfall;
       }
       const fillPrice = intent.side === "long" ? tick.ask : tick.bid;
       this.balance -= required;

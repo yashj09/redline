@@ -21,6 +21,8 @@ describe("web wire parse module", () => {
     const raw = {
       network: "testnet",
       runMode: "live",
+      now: 1797770022,
+      clockSpeed: 10,
       owner: { address: VALID_OWNER, kind: "demo" },
       strategies: [
         {
@@ -41,6 +43,17 @@ describe("web wire parse module", () => {
             unlocksAt: 1797770050,
           },
           health: "ok",
+          limits: {
+            maxOrderNotional: "200000000",
+            maxPositionNotional: "200000000",
+            maxLeverageBps: 50_000,
+            maxDailyLoss: "5000000",
+            maxDrawdownBps: 250,
+            heartbeatLedgers: 12,
+            expiresAtLedger: 18_280,
+            unwindBounty: "1000000",
+          },
+          usage: { inMarket: "100000000", leverageBps: 33_333, dailyLoss: "1200000", drawdownBps: 60 },
           heartbeat: {
             lastLedger: 2000,
             currentLedger: 2003,
@@ -70,12 +83,19 @@ describe("web wire parse module", () => {
 
     const parsed = parseConsoleState(raw);
     expect(parsed.runMode).toBe("live");
+    expect(parsed.now).toBe(1797770022);
+    expect(parsed.clockSpeed).toBe(10);
+    expect(() => parseConsoleState({ ...raw, clockSpeed: "10" })).toThrow("clockSpeed");
     expect(parsed.owner?.kind).toBe("demo");
     expect(parsed.strategies).toHaveLength(1);
 
     const row = parsed.strategies[0]!;
     expect(row.strategyKind).toBe("trend");
     expect(row.equity).toBe(201_500_000n);
+    expect(row.limits).toMatchObject({ maxPositionNotional: 200_000_000n, maxDrawdownBps: 250, heartbeatLedgers: 12 });
+    expect(row.usage).toEqual({
+      inMarket: 100_000_000n, leverageBps: 33_333, dailyLoss: 1_200_000n, drawdownBps: 60,
+    });
     expect(row.pnl).toBe(1_500_000n);
     expect(row.position?.notional).toBe(100_000_000n);
     expect(row.position?.entryPrice).toBe(123_600_000_000_000_000n);

@@ -36,6 +36,25 @@ export interface PositionRow {
   readonly unlocksAt: UnixSeconds;
 }
 
+export interface LimitsView {
+  readonly maxOrderNotional: TokenAmount;
+  readonly maxPositionNotional: TokenAmount;
+  readonly maxLeverageBps: Bps;
+  readonly maxDailyLoss: TokenAmount;
+  readonly maxDrawdownBps: Bps;
+  readonly heartbeatLedgers: number;
+  readonly expiresAtLedger: number;
+  readonly unwindBounty: TokenAmount;
+}
+
+/** How much of the limits is in use. */
+export interface UsageView {
+  readonly inMarket: TokenAmount;
+  readonly leverageBps: Bps;
+  readonly dailyLoss: TokenAmount;
+  readonly drawdownBps: Bps;
+}
+
 export interface StrategyOption {
   readonly id: string;
   readonly name: string;
@@ -205,6 +224,8 @@ export interface StrategyRow {
   readonly pnl: TokenAmount;
   readonly position: PositionRow | null;
   readonly health: StrategyHealth;
+  readonly limits: LimitsView;
+  readonly usage: UsageView;
   readonly heartbeat: HeartbeatView;
   readonly agentRunning: boolean;
   readonly agentStatus: AgentStatus;
@@ -232,6 +253,9 @@ export interface TxRecord {
 export interface ConsoleState {
   readonly network: "testnet";
   readonly runMode: RunMode;
+  /** The Agent's own time. It runs `clockSpeed` times as fast as real time. */
+  readonly now: UnixSeconds;
+  readonly clockSpeed: number;
   readonly owner: { readonly address: AccountId; readonly kind: OwnerSignerKind } | null;
   readonly strategies: readonly StrategyRow[];
   readonly feed: FeedView | null;
@@ -365,6 +389,20 @@ export function parseUnixSeconds(raw: unknown): UnixSeconds {
   return raw as UnixSeconds;
 }
 
+function parseCount(raw: unknown, label: string): number {
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) {
+    throw new RangeError(`Invalid ${label}: ${JSON.stringify(raw)}`);
+  }
+  return raw;
+}
+
+function parseClockSpeed(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) {
+    throw new RangeError(`Invalid clockSpeed: ${JSON.stringify(raw)}`);
+  }
+  return raw;
+}
+
 export function parseStrategyId(raw: unknown): StrategyId {
   if (typeof raw !== "string" || !STRATEGY_RE.test(raw)) {
     throw new TypeError(`Invalid StrategyId: ${JSON.stringify(raw)}`);
@@ -452,6 +490,30 @@ function parsePositionRow(raw: unknown): PositionRow {
     entryPrice: parsePrice18(obj.entryPrice),
     unrealizedPnl: parseTokenAmount(obj.unrealizedPnl),
     unlocksAt: parseUnixSeconds(obj.unlocksAt),
+  };
+}
+
+function parseLimitsView(raw: unknown): LimitsView {
+  const obj = asRecord(raw, "LimitsView");
+  return {
+    maxOrderNotional: parseTokenAmount(obj.maxOrderNotional),
+    maxPositionNotional: parseTokenAmount(obj.maxPositionNotional),
+    maxLeverageBps: parseBps(obj.maxLeverageBps),
+    maxDailyLoss: parseTokenAmount(obj.maxDailyLoss),
+    maxDrawdownBps: parseBps(obj.maxDrawdownBps),
+    heartbeatLedgers: parseCount(obj.heartbeatLedgers, "heartbeatLedgers"),
+    expiresAtLedger: parseCount(obj.expiresAtLedger, "expiresAtLedger"),
+    unwindBounty: parseTokenAmount(obj.unwindBounty),
+  };
+}
+
+function parseUsageView(raw: unknown): UsageView {
+  const obj = asRecord(raw, "UsageView");
+  return {
+    inMarket: parseTokenAmount(obj.inMarket),
+    leverageBps: parseBps(obj.leverageBps),
+    dailyLoss: parseTokenAmount(obj.dailyLoss),
+    drawdownBps: parseBps(obj.drawdownBps),
   };
 }
 
@@ -665,6 +727,8 @@ function parseStrategyRow(raw: unknown): StrategyRow {
     pnl: parseTokenAmount(obj.pnl),
     position: obj.position ? parsePositionRow(obj.position) : null,
     health: parseHealth(obj.health),
+    limits: parseLimitsView(obj.limits),
+    usage: parseUsageView(obj.usage),
     heartbeat: {
       lastLedger: Number(hb.lastLedger),
       currentLedger: Number(hb.currentLedger),
@@ -698,6 +762,8 @@ export function parseConsoleState(raw: unknown): ConsoleState {
   return {
     network: "testnet",
     runMode: parseRunMode(obj.runMode),
+    now: parseUnixSeconds(obj.now),
+    clockSpeed: parseClockSpeed(obj.clockSpeed),
     owner,
     strategies,
     feed: obj.feed ? parseFeedView(obj.feed) : null,

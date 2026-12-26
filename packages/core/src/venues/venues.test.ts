@@ -144,7 +144,7 @@ describe("simulated venue adapter", () => {
         },
         t0,
       ),
-    ).rejects.toThrow(/forbids open/);
+    ).rejects.toThrow(/ModeForbids/);
   });
 
   it("decodes raw Zenex position using 7-decimal notional and tokens", () => {

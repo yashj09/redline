@@ -22,6 +22,8 @@ describe("web lending wire parsers", () => {
     const parsed = parseConsoleState({
       network: "testnet",
       runMode: "live",
+      now: 1797770022,
+      clockSpeed: 1,
       owner: { address: VALID_OWNER, kind: "demo" },
       strategies: [
         {
@@ -36,6 +38,17 @@ describe("web lending wire parsers", () => {
           pnl: "0",
           position: null,
           health: "ok",
+          limits: {
+            maxOrderNotional: "200000000",
+            maxPositionNotional: "200000000",
+            maxLeverageBps: 50_000,
+            maxDailyLoss: "5000000",
+            maxDrawdownBps: 250,
+            heartbeatLedgers: 12,
+            expiresAtLedger: 18_280,
+            unwindBounty: "1000000",
+          },
+          usage: { inMarket: "100000000", leverageBps: 33_333, dailyLoss: "1200000", drawdownBps: 60 },
           heartbeat: { lastLedger: 100, currentLedger: 102, lapsesAtLedger: 161, sending: true },
           agentRunning: true,
           lending: {

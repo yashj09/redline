@@ -1,11 +1,6 @@
-import {
-  parseUnixSeconds,
-  type FeedId,
-  type PriceSource,
-  type PriceSourceKind,
-  type PriceTick,
-  type UnixSeconds,
-} from "../domain.js";
+import { Clock } from "../clock.js";
+import type { FeedId, PriceSource, PriceSourceKind, PriceTick, UnixSeconds } from "../domain.js";
+import { PacedReading } from "../paced-reading.js";
 import { fetchLiveXlmPrice, type FetchLivePriceOptions } from "./live.js";
 import {
   getScenario,
@@ -17,7 +12,7 @@ export interface SwitchablePriceSourceOptions {
   readonly intervalMs?: number;
   readonly liveFetcher?: (feedId: FeedId) => Promise<PriceTick>;
   readonly fetchOpts?: FetchLivePriceOptions;
-  readonly now?: () => UnixSeconds;
+  readonly clock?: Clock;
   readonly onError?: (err: unknown) => void;
   readonly initialScenario?: string | null;
 }
@@ -30,23 +25,23 @@ interface ScenarioAnchor {
 export class SwitchablePriceSource implements PriceSource {
   private readonly intervalMs: number;
   private readonly liveFetcher: (feedId: FeedId) => Promise<PriceTick>;
-  private readonly now: () => UnixSeconds;
+  private readonly clock: Clock;
   private readonly onError?: (err: unknown) => void;
 
   private scenarioDef: ScenarioDefinition | null = null;
   private readonly anchors = new Map<FeedId, ScenarioAnchor>();
-  private readonly lastLiveByFeed = new Map<FeedId, PriceTick>();
+  private readonly liveByFeed = new Map<FeedId, PacedReading<PriceTick>>();
   private readonly latestByFeed = new Map<FeedId, PriceTick>();
   private readonly listeners = new Map<FeedId, Set<(tick: PriceTick) => void>>();
-  private readonly timers = new Map<FeedId, ReturnType<typeof setInterval>>();
-  private readonly inflight = new Set<FeedId>();
+  private readonly stopTimers = new Map<FeedId, () => void>();
 
   constructor(options: SwitchablePriceSourceOptions = {}) {
     this.intervalMs = options.intervalMs ?? 5_000;
-    this.now = options.now ?? (() => parseUnixSeconds(Math.floor(Date.now() / 1000)));
+    const clock = options.clock ?? new Clock();
+    this.clock = clock;
     this.liveFetcher =
       options.liveFetcher ??
-      ((feedId) => fetchLiveXlmPrice(feedId, { now: this.now, ...options.fetchOpts }));
+      ((feedId) => fetchLiveXlmPrice(feedId, { now: () => clock.now(), ...options.fetchOpts }));
     this.onError = options.onError;
     if (options.initialScenario) {
       this.scenarioDef = getScenario(options.initialScenario);
@@ -66,84 +61,70 @@ export class SwitchablePriceSource implements PriceSource {
   }
 
   latestLive(feedId: FeedId): PriceTick | undefined {
-    return this.lastLiveByFeed.get(feedId);
+    return this.live(feedId).current() ?? undefined;
   }
 
-  setScenario(name: string | null): void {
-    if (name === null) {
-      this.scenarioDef = null;
-      this.anchors.clear();
-    } else {
-      this.scenarioDef = getScenario(name);
-      this.anchors.clear();
-      const startedAt = this.now();
-      for (const [feedId, liveTick] of this.lastLiveByFeed.entries()) {
-        this.anchors.set(feedId, { tick: liveTick, startedAt });
+  /** A scenario scales the last live price, or carries on from the last price of any kind. */
+  setScenario(name: string | null, from: "live" | "latest" = "live"): void {
+    this.scenarioDef = name === null ? null : getScenario(name);
+    this.anchors.clear();
+    if (this.scenarioDef) {
+      for (const feedId of this.liveByFeed.keys()) {
+        const tick = from === "live" ? this.latestLive(feedId) : this.latest(feedId);
+        if (tick) this.anchors.set(feedId, { tick, startedAt: this.clock.now() });
       }
     }
-
-    for (const feedId of this.listeners.keys()) {
-      this.triggerPoll(feedId);
-    }
+    for (const feedId of this.listeners.keys()) this.step(feedId);
   }
 
-  private emit(feedId: FeedId, tick: PriceTick): void {
+  private live(feedId: FeedId): PacedReading<PriceTick> {
+    let reading = this.liveByFeed.get(feedId);
+    if (!reading) {
+      reading = new PacedReading(this.clock);
+      this.liveByFeed.set(feedId, reading);
+    }
+    return reading;
+  }
+
+  private emit(feedId: FeedId, tick: PriceTick): PriceTick {
     this.latestByFeed.set(feedId, tick);
-    const subs = this.listeners.get(feedId);
-    if (!subs) return;
-    for (const fn of subs) {
-      fn(tick);
-    }
-  }
-
-  private async ensureAnchor(feedId: FeedId): Promise<ScenarioAnchor> {
-    let existing = this.anchors.get(feedId);
-    if (!existing) {
-      let liveTick = this.lastLiveByFeed.get(feedId);
-      if (!liveTick) {
-        liveTick = await this.liveFetcher(feedId);
-        this.lastLiveByFeed.set(feedId, liveTick);
-      }
-      existing = { tick: liveTick, startedAt: this.now() };
-      this.anchors.set(feedId, existing);
-    }
-    return existing;
-  }
-
-  async pollOnce(feedId: FeedId): Promise<PriceTick> {
-    const active = this.scenarioDef;
-    if (!active) {
-      const tick = await this.liveFetcher(feedId);
-      this.lastLiveByFeed.set(feedId, tick);
-      this.emit(feedId, tick);
-      return tick;
-    }
-
-    const { tick: anchor, startedAt } = await this.ensureAnchor(feedId);
-    const current = this.now();
-    const elapsedSec = Math.max(0, current - startedAt);
-    const tick = scaleTickWithScenario(feedId, anchor, active, elapsedSec, current);
-    this.emit(feedId, tick);
+    for (const fn of this.listeners.get(feedId) ?? []) fn(tick);
     return tick;
   }
 
-  private triggerPoll(feedId: FeedId): void {
-    if (this.inflight.has(feedId)) return;
-    this.inflight.add(feedId);
-    void this.pollOnce(feedId)
-      .catch((err) => {
+  private emitScenario(feedId: FeedId, definition: ScenarioDefinition, anchor: ScenarioAnchor): PriceTick {
+    const now = this.clock.now();
+    const elapsedSec = Math.max(0, now - anchor.startedAt);
+    return this.emit(feedId, scaleTickWithScenario(feedId, anchor.tick, definition, elapsedSec, now));
+  }
+
+  async pollOnce(feedId: FeedId): Promise<PriceTick> {
+    let anchor = this.anchors.get(feedId);
+    if (!this.scenarioDef || !anchor) {
+      const tick = await this.live(feedId).refresh(() => this.liveFetcher(feedId));
+      // A scenario may have started, or found its anchor, while the live price was on its way.
+      if (!this.scenarioDef) return this.emit(feedId, tick);
+      anchor = this.anchors.get(feedId) ?? { tick, startedAt: this.clock.now() };
+      this.anchors.set(feedId, anchor);
+    }
+    return this.emitScenario(feedId, this.scenarioDef, anchor);
+  }
+
+  private step(feedId: FeedId): void {
+    const live = this.live(feedId);
+    if (this.anchors.has(feedId) || live.due) {
+      void this.pollOnce(feedId).catch((err) => {
         this.onError?.(err);
-        if (!this.scenarioDef) {
-          // Re-emit the last live tick unchanged so staleness rules still trip if upstream dies.
-          const last = this.lastLiveByFeed.get(feedId);
-          if (last) {
-            this.emit(feedId, last);
-          }
-        }
-      })
-      .finally(() => {
-        this.inflight.delete(feedId);
+        this.emitLastLive(feedId);
       });
+    } else {
+      this.emitLastLive(feedId);
+    }
+  }
+
+  private emitLastLive(feedId: FeedId): void {
+    const last = this.latestLive(feedId);
+    if (last && !this.scenarioDef) this.emit(feedId, last);
   }
 
   subscribe(feedId: FeedId, onTick: (tick: PriceTick) => void): () => void {
@@ -154,10 +135,9 @@ export class SwitchablePriceSource implements PriceSource {
     }
     subs.add(onTick);
 
-    if (!this.timers.has(feedId)) {
-      this.triggerPoll(feedId);
-      const timer = setInterval(() => this.triggerPoll(feedId), this.intervalMs);
-      this.timers.set(feedId, timer);
+    if (!this.stopTimers.has(feedId)) {
+      this.step(feedId);
+      this.stopTimers.set(feedId, this.clock.every(this.intervalMs, () => this.step(feedId)));
     }
 
     return () => {
@@ -166,11 +146,8 @@ export class SwitchablePriceSource implements PriceSource {
       set.delete(onTick);
       if (set.size === 0) {
         this.listeners.delete(feedId);
-        const timer = this.timers.get(feedId);
-        if (timer) {
-          clearInterval(timer);
-          this.timers.delete(feedId);
-        }
+        this.stopTimers.get(feedId)?.();
+        this.stopTimers.delete(feedId);
       }
     };
   }

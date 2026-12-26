@@ -1,9 +1,9 @@
+import { Clock } from "./clock.js";
 import { MARKET_CONTEXT_SOURCES } from "./market-context.js";
 import { readMandateIdleSupplies, readMandateLoanSnapshot } from "./blend.js";
 import { evaluateIdlePolicy, recallForReduce } from "./lending.js";
 import {
   RUN_MODES,
-  parseUnixSeconds,
   type Decision,
   type FeedId,
   type IdleSupply,
@@ -159,10 +159,10 @@ export interface RunnerClock {
   now(tick: PriceTick): UnixSeconds;
 }
 
-const CLOCK_REGISTRY: Readonly<Record<RunModeSpec["network"], () => RunnerClock>> = {
+const CLOCK_REGISTRY: Readonly<Record<RunModeSpec["network"], (clock: Clock) => RunnerClock>> = {
   none: () => ({ now: (tick) => tick.observedAt }),
-  testnet: () => ({ now: () => parseUnixSeconds(Math.floor(Date.now() / 1000)) }),
-  "mainnet-read": () => ({ now: () => parseUnixSeconds(Math.floor(Date.now() / 1000)) }),
+  testnet: (clock) => clock,
+  "mainnet-read": (clock) => clock,
 };
 
 export interface MandateSnapshot {
@@ -328,6 +328,8 @@ export interface RunnerOptions<S> {
   readonly scenario?: string;
   readonly fixturePath?: string;
   readonly intervalMs?: number;
+  /** Ignored in replay, where time is the time of each tick. */
+  readonly clock?: Clock;
   readonly maxTicks?: number;
   readonly untilRoundTrip?: boolean;
   readonly initialSimulatedBalance?: TokenAmount;
@@ -403,6 +405,7 @@ export class Runner<S> {
       throw new Error("Shadow requires keyless reads and the built-in virtual execution path");
     }
     this.options = options;
+    const clock = options.clock ?? new Clock();
     this.spec = RUN_MODES[options.runMode];
     this.priceSourceKind = options.scenario ? "scenario" : this.spec.prices;
     this.sink = options.decisionSink ?? new InMemoryDecisionSink();
@@ -414,6 +417,7 @@ export class Runner<S> {
       needs: options.strategy.needs,
       fetchFn: options.fetchFn,
       onError: options.onError,
+      clock,
     });
     this.priceSource =
       options.priceSource ??
@@ -452,7 +456,7 @@ export class Runner<S> {
             : undefined,
       });
 
-    this.clock = CLOCK_REGISTRY[this.spec.network]();
+    this.clock = CLOCK_REGISTRY[this.spec.network](clock);
     this.stateSource = MANDATE_STATE_REGISTRY[this.spec.execution]({
       mandate: options.mandate,
       adapter: this.adapter,
@@ -500,9 +504,8 @@ export class Runner<S> {
     return this.riskState;
   }
 
-  resetRiskState(equity: TokenAmount, at?: UnixSeconds): RiskState {
-    const now = at ?? parseUnixSeconds(Math.floor(Date.now() / 1000));
-    this.riskState = initRiskState(equity, now);
+  resetRiskState(equity: TokenAmount, at: UnixSeconds): RiskState {
+    this.riskState = initRiskState(equity, at);
     if (this.options.riskStatePath) {
       saveRiskStateFile(this.options.riskStatePath, this.riskState);
     }

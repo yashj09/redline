@@ -1,5 +1,6 @@
 import { nativeToScVal } from "@stellar/stellar-sdk";
 import { expect, it, vi } from "vitest";
+import { Clock } from "./clock.js";
 import { parseFeedId, parseUnixSeconds } from "./domain.js";
 import { MAINNET_MARKET } from "./mainnet.js";
 import { MARKET_CONTEXT_SOURCES } from "./market-context.js";
@@ -84,4 +85,29 @@ it("fetches only the market context dimensions declared by needs", async () => {
   for (const [url] of fetchFn.mock.calls) {
     expect(String(url)).not.toContain("order_book");
   }
+});
+
+it("reads the network in real time on a fast Clock, and lets a sample age once a read fails", async () => {
+  let nowMs = 1_797_753_600_000;
+  const clock = new Clock(10, { nowMs: () => nowMs, every: () => () => {} });
+  let offline = false;
+  const fetchFn = vi.fn(async () => {
+    if (offline) throw new Error("offline");
+    return Response.json({ bids: [{ price: "0.11" }], asks: [{ price: "0.12" }] });
+  });
+  const source = MARKET_CONTEXT_SOURCES.paper({
+    market: MAINNET_MARKET, needs: { spot: true, perp: false }, fetchFn, clock,
+  });
+  const ageAfter = async (realMs: number) => {
+    nowMs += realMs;
+    return clock.now() - (await source.latest(tick)).spot!.observedAt;
+  };
+
+  expect(await ageAfter(0)).toBe(0);
+  expect(await ageAfter(4_900)).toBe(0);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  offline = true;
+  expect(await ageAfter(100)).toBe(50);
+  expect(await ageAfter(1_000)).toBe(60);
+  expect(fetchFn).toHaveBeenCalledTimes(2);
 });

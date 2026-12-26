@@ -6,6 +6,7 @@ import {
   BLEND_TESTNET_POOLS,
   BLEND_V2_1_POOL,
   BLEND_V2_POOL,
+  Clock,
   DEFAULT_HEDGE_RELEASE_HEALTH,
   DEFAULT_HEDGE_TRIGGER_HEALTH,
   DEFAULT_LOSS_LIMITS,
@@ -13,6 +14,7 @@ import {
   JsonlHeartbeatSink,
   LiveHeartbeatController,
   MandateClient,
+  SimulationError,
   PORTAGE_TESTNET_RECEIVER,
   Runner,
   errorMessage,
@@ -55,6 +57,7 @@ import {
   loadRiskStateFile,
   loanHealth,
   loanNetValueUsdc,
+  measureLoss,
   parseAccountId,
   parseBps,
   parseContractId,
@@ -62,7 +65,6 @@ import {
   parseStrategyId,
   parseTokenAmount,
   parseTxHash,
-  parseUnixSeconds,
   perpMetadataFromDeployment,
   readBlendOraclePrice18,
   readBlendPoolConfig,
@@ -78,6 +80,7 @@ import {
   txExplorerUrl,
   unrealizedPnl,
   type AccountId,
+  type Bps,
   type ContractId,
   type Decision,
   type DeploymentRecord,
@@ -101,7 +104,6 @@ import {
   type StrategyKind,
   type TokenAmount,
   type TxHash,
-  type UnixSeconds,
   type UnwindReason,
   type Venue,
 } from "@redline/core";
@@ -154,6 +156,7 @@ import type {
   StrategyHealth,
   StrategyRow,
   TxRecord,
+  UsageView,
 } from "./types.js";
 
 export type AgentEvent =
@@ -168,9 +171,29 @@ export class AiDisabledError extends Error {}
 export class LimitsValidationError extends Error {}
 export class DecisionNotFoundError extends Error {}
 
+/** Paper mode runs fast so a visitor sees the 30 s lock and the check-in window play out. */
+const PAPER_CLOCK_SPEED = 10;
+const PAPER_LEDGER_MS = 5_000;
+
+const DEFAULT_FORCE_NOTIONAL = 100_000_000n; // 10 USDC
+const DEFAULT_FORCE_MARGIN = 30_000_000n; // 3 USDC
+
+const DEMO_LIMITS: LimitsForm = {
+  ...defaultLimitsForm(),
+  maxOrderNotional: parseTokenAmount(200_000_000n), // 20 USDC
+};
+const DEMO_DEPOSIT = parseTokenAmount(200_000_000n); // 20 USDC
+
+export interface ForceOpenOrder {
+  readonly notional?: TokenAmount;
+  readonly leverageBps?: Bps;
+}
+
 export interface AgentEngineOptions {
   readonly repoRoot: string;
   readonly runMode: "paper" | "live";
+  /** Defaults to 10x in paper mode. Live mode only accepts real speed. */
+  readonly clock?: Clock;
   readonly tickIntervalMs?: number;
   readonly pollStateMs?: number;
   readonly aiEnv?: NodeJS.ProcessEnv;
@@ -198,10 +221,6 @@ interface ManagedMandate {
 interface PoolRateCache {
   readonly supplyAprPct: number;
   readonly borrowAprPct: number;
-}
-
-function nowUnix(): UnixSeconds {
-  return parseUnixSeconds(Math.floor(Date.now() / 1000));
 }
 
 function syntheticPaperHash(seed: string): TxHash {
@@ -281,6 +300,7 @@ export class AgentEngine {
   readonly venue: Extract<Venue, { kind: "perp" }>;
   readonly priceSource: SwitchablePriceSource;
 
+  private readonly clock: Clock;
   private readonly tickIntervalMs: number;
   private readonly pollStateMs: number;
   private readonly stellar: StellarClient | null;
@@ -309,12 +329,18 @@ export class AgentEngine {
 
   private feedUnsub: (() => void) | null = null;
   private stateTimer: ReturnType<typeof setInterval> | null = null;
-  private simLedgerTimer: ReturnType<typeof setInterval> | null = null;
+  private stopPaperLedger: (() => void) | null = null;
+  private demoMandateId: ContractId | null = null;
+  private demoStarting: Promise<ContractId> | null = null;
   private readonly liveState = createFreshReader(() => this.readLiveState());
 
   constructor(options: AgentEngineOptions) {
     this.repoRoot = options.repoRoot;
     this.runMode = options.runMode;
+    this.clock = options.clock ?? new Clock(this.runMode === "paper" ? PAPER_CLOCK_SPEED : 1);
+    if (this.runMode === "live" && this.clock.speed !== 1) {
+      throw new RangeError(`Live mode runs in real time, got clock speed ${this.clock.speed}`);
+    }
     this.tickIntervalMs = options.tickIntervalMs ?? 5_000;
     this.pollStateMs = options.pollStateMs ?? 4_000;
     this.ai = resolveAi(options.aiEnv ?? process.env);
@@ -348,6 +374,7 @@ export class AgentEngine {
 
     this.priceSource = new SwitchablePriceSource({
       intervalMs: this.tickIntervalMs,
+      clock: this.clock,
       onError: (err) => {
         console.error(`[agent] price feed error: ${errorMessage(err)}`);
       },
@@ -423,9 +450,7 @@ export class AgentEngine {
         if (!this.liveState.busy) void this.refreshLiveState();
       }, this.pollStateMs);
     } else {
-      this.simLedgerTimer = setInterval(() => {
-        this.advancePaperLedger();
-      }, 5_000);
+      this.stopPaperLedger = this.clock.every(PAPER_LEDGER_MS, () => this.advancePaperLedger());
     }
   }
 
@@ -434,10 +459,8 @@ export class AgentEngine {
       clearInterval(this.stateTimer);
       this.stateTimer = null;
     }
-    if (this.simLedgerTimer) {
-      clearInterval(this.simLedgerTimer);
-      this.simLedgerTimer = null;
-    }
+    this.stopPaperLedger?.();
+    this.stopPaperLedger = null;
     this.feedUnsub?.();
     this.feedUnsub = null;
     this.explanationQueue?.stop();
@@ -515,7 +538,7 @@ export class AgentEngine {
           readZenexPositions(stellar, this.venue, config.mandateId),
           lendingPools.length > 0 ? readMandateIdleSupplies(client, lendingPools) : Promise.resolve([]),
           lendingPools.length > 0
-            ? readMandateLoanSnapshot(stellar, client, mandate.token, nowUnix()).catch(() => null)
+            ? readMandateLoanSnapshot(stellar, client, mandate.token, this.clock.now()).catch(() => null)
             : Promise.resolve(null),
         ]);
         this.mandates.set(config.mandateId, {
@@ -689,6 +712,31 @@ export class AgentEngine {
     }
   }
 
+  private async currentTick(): Promise<PriceTick> {
+    return this.latestTick ?? fetchLiveXlmPrice(this.venue.feedId, { now: () => this.clock.now() });
+  }
+
+  private riskStatePath(mandateId: ContractId): string {
+    return defaultRiskStatePath(defaultDecisionsPath(this.repoRoot, mandateId));
+  }
+
+  /** The runner's own loss figures at the latest price. An unwound Mandate has nothing at risk. */
+  private measureUsage(entry: ManagedMandate, equity: TokenAmount): UsageView {
+    const inMarket = entry.positions.reduce((sum, p) => sum + p.notional, 0n);
+    const margin = entry.positions.reduce((sum, p) => sum + p.margin, 0n);
+    const risk = entry.runner?.getRiskState() ?? loadRiskStateFile(this.riskStatePath(entry.config.mandateId));
+    const { dailyLoss, drawdownBps } =
+      risk && entry.mandate.lifecycle !== "Unwound"
+        ? measureLoss(risk, equity, this.clock.now())
+        : { dailyLoss: parseTokenAmount(0n), drawdownBps: 0 };
+    return {
+      inMarket: parseTokenAmount(inMarket),
+      leverageBps: margin > 0n ? Number((inMarket * 10_000n) / margin) : 0,
+      dailyLoss,
+      drawdownBps,
+    };
+  }
+
   getMeta(): ConsoleMeta {
     return {
       network: "testnet",
@@ -838,6 +886,17 @@ export class AgentEngine {
         pnl,
         position,
         health,
+        limits: {
+          maxOrderNotional: entry.mandate.limits.maxOrderNotional,
+          maxPositionNotional: entry.mandate.limits.maxPositionNotional,
+          maxLeverageBps: entry.mandate.limits.maxLeverageBps,
+          maxDailyLoss: entry.mandate.limits.loss.maxDailyLoss,
+          maxDrawdownBps: entry.mandate.limits.loss.maxDrawdownBps,
+          heartbeatLedgers: entry.mandate.limits.heartbeatLedgers,
+          expiresAtLedger: entry.mandate.limits.expiresAtLedger,
+          unwindBounty: entry.mandate.limits.unwindBounty,
+        },
+        usage: this.measureUsage(entry, equity),
         heartbeat: {
           lastLedger: entry.mandate.lastHeartbeatLedger,
           currentLedger: this.currentLedger,
@@ -864,6 +923,8 @@ export class AgentEngine {
     return {
       network: "testnet",
       runMode: this.runMode,
+      now: this.clock.now(),
+      clockSpeed: this.clock.speed,
       owner: this.owner,
       strategies,
       feed,
@@ -993,7 +1054,7 @@ export class AgentEngine {
     this.ownerUsdcBalance = await stellar.tokenBalance(usdcSac, signer.address);
 
     const trustTx: TxRecord = {
-      at: nowUnix(),
+      at: this.clock.now(),
       label: "demo owner USDC trustline",
       hash: funded.trustlineTx.txHash,
       status: funded.trustlineTx.status,
@@ -1001,7 +1062,7 @@ export class AgentEngine {
       explorerUrl: txExplorerUrl(funded.trustlineTx.txHash),
     };
     const borrowTx: TxRecord = {
-      at: nowUnix(),
+      at: this.clock.now(),
       label: `demo owner Blend borrow (${(Number(funded.borrowedUsdc) / 1e7).toFixed(0)} USDC)`,
       hash: funded.borrowTx.txHash,
       status: funded.borrowTx.status,
@@ -1064,7 +1125,7 @@ export class AgentEngine {
       strategy,
       runMode: "live",
       lossLimits,
-      createdAt: nowUnix(),
+      createdAt: this.clock.now(),
       armedAtEquity: null,
     };
     saveMandateConfig(this.repoRoot, config);
@@ -1114,7 +1175,7 @@ export class AgentEngine {
     if (entry.runner) {
       entry.runner.recordCashFlow(amount);
     } else {
-      const riskPath = defaultRiskStatePath(defaultDecisionsPath(this.repoRoot, mandateId));
+      const riskPath = this.riskStatePath(mandateId);
       const existing = loadRiskStateFile(riskPath);
       if (existing) {
         saveRiskStateFile(riskPath, adjustRiskStateForCashFlow(existing, amount));
@@ -1126,6 +1187,11 @@ export class AgentEngine {
     } else {
       this.emitState();
     }
+  }
+
+  /** The money left the Mandate, but only the difference from what was armed is a loss. */
+  private onUnwound(mandateId: ContractId, returned: TokenAmount, bounty: TokenAmount): Promise<void> {
+    return this.onDepositConfirmed(mandateId, parseTokenAmount(-(returned + bounty)));
   }
 
   private async onSetModeConfirmed(mandateId: ContractId, to: Mode): Promise<void> {
@@ -1153,12 +1219,11 @@ export class AgentEngine {
       };
       saveMandateConfig(this.repoRoot, entry.config);
 
-      const now = nowUnix();
+      const now = this.clock.now();
       if (entry.runner) {
         entry.runner.resetRiskState(equity, now);
       } else {
-        const riskPath = defaultRiskStatePath(defaultDecisionsPath(this.repoRoot, mandateId));
-        saveRiskStateFile(riskPath, initRiskState(equity, now));
+        saveRiskStateFile(this.riskStatePath(mandateId), initRiskState(equity, now));
       }
     }
 
@@ -1341,7 +1406,7 @@ export class AgentEngine {
         submitWithSigner: async (signer, op, label, mandateId) => {
           const res = await stellar.submitOperation(signer, op);
           const tx: TxRecord = {
-            at: nowUnix(),
+            at: this.clock.now(),
             ...(mandateId ? { mandateId } : {}),
             label,
             hash: res.txHash,
@@ -1391,7 +1456,7 @@ export class AgentEngine {
     assertTestnet(stellar.networkPassphrase);
     const res = await stellar.submitSignedXdr(signedXdr);
     const tx: TxRecord = {
-      at: nowUnix(),
+      at: this.clock.now(),
       ...(pending?.mandateId ? { mandateId: pending.mandateId } : {}),
       label: pending?.label ?? "owner wallet tx",
       hash: res.txHash,
@@ -1425,7 +1490,7 @@ export class AgentEngine {
           strategy: STRATEGIES[action.strategyKind].create(this.venue.market).id,
           runMode: "paper",
           lossLimits: limits.loss,
-          createdAt: nowUnix(),
+          createdAt: this.clock.now(),
           armedAtEquity: null,
         };
         saveMandateConfig(this.repoRoot, config);
@@ -1435,6 +1500,7 @@ export class AgentEngine {
           initialBalance: parseTokenAmount(0n),
           initialMode: "Stopped",
           initialLifecycle: "Active",
+          currentLedger: () => this.currentLedger,
         });
         const mandate: Mandate = {
           id: mandateId,
@@ -1466,7 +1532,7 @@ export class AgentEngine {
         });
         const hash = syntheticPaperHash(`paper-deploy-${mandateId}`);
         const tx: TxRecord = {
-          at: nowUnix(),
+          at: this.clock.now(),
           mandateId,
           label: "[paper] deploy Mandate",
           hash,
@@ -1490,7 +1556,7 @@ export class AgentEngine {
         }
         const hash = syntheticPaperHash(`paper-deposit-${action.mandateId}`);
         const tx: TxRecord = {
-          at: nowUnix(),
+          at: this.clock.now(),
           mandateId: action.mandateId,
           label: `[paper] deposit ${(Number(action.amount) / 1e7).toFixed(2)} USDC`,
           hash,
@@ -1508,7 +1574,7 @@ export class AgentEngine {
         entry.mandate = { ...entry.mandate, mode: adapter.mode };
         const hash = syntheticPaperHash(`paper-set-mode-${action.mandateId}-${action.to}`);
         const tx: TxRecord = {
-          at: nowUnix(),
+          at: this.clock.now(),
           mandateId: action.mandateId,
           label: `[paper] owner set_mode(${action.to})`,
           hash,
@@ -1527,7 +1593,7 @@ export class AgentEngine {
         entry.unwindable = this.computePaperUnwindable(entry);
         const hash = syntheticPaperHash(`paper-kill-${action.mandateId}`);
         const tx: TxRecord = {
-          at: nowUnix(),
+          at: this.clock.now(),
           mandateId: action.mandateId,
           label: "[paper] owner kill()",
           hash,
@@ -1574,7 +1640,7 @@ export class AgentEngine {
       };
     }
 
-    const tick = this.latestTick ?? (await fetchLiveXlmPrice(this.venue.feedId));
+    const tick = await this.currentTick();
     const entries: AdoptPlanEntryView[] = [];
     for (const item of walletLoans) {
       if (item.kind === "unsupported") {
@@ -1687,7 +1753,7 @@ export class AgentEngine {
       readBlendReserve(stellar, toPool, usdc),
       readBlendReserve(stellar, toPool, loan.collateral),
       readBlendOraclePrice18(stellar, BLEND_TESTNET_ORACLE, loan.collateral),
-      this.latestTick ? Promise.resolve(this.latestTick) : fetchLiveXlmPrice(this.venue.feedId),
+      this.currentTick(),
     ]);
 
     const plan = buildRefinancePlan({
@@ -1754,7 +1820,7 @@ export class AgentEngine {
     const receiver = receiverArg ?? PORTAGE_TESTNET_RECEIVER;
     const res = await entry.client!.refinance(this.agentSigner, toPool, receiver);
     const tx: TxRecord = {
-      at: nowUnix(),
+      at: this.clock.now(),
       mandateId,
       label: `refinance -> ${blendPoolName(toPool)}`,
       hash: res.txHash,
@@ -1807,7 +1873,6 @@ export class AgentEngine {
 
     const decisionsPath = defaultDecisionsPath(this.repoRoot, mandateId);
     const heartbeatsPath = defaultHeartbeatsPath(decisionsPath);
-    const riskStatePath = defaultRiskStatePath(decisionsPath);
     const decisionSink = new JsonlDecisionSink(decisionsPath);
 
     let heartbeatController: HeartbeatController | undefined;
@@ -1837,11 +1902,12 @@ export class AgentEngine {
       venue: this.venue,
       strategy: STRATEGIES[entry.config.strategyKind].create(this.venue.market),
       priceSource: this.priceSource,
+      clock: this.clock,
       venueAdapter: entry.simAdapter,
       heartbeatController,
       decisionSink,
       heartbeatSink,
-      riskStatePath,
+      riskStatePath: this.riskStatePath(mandateId),
       continueOnTransientError: true,
       stellar: this.stellar ?? undefined,
       mandateClient: entry.client,
@@ -1908,9 +1974,47 @@ export class AgentEngine {
   }
 
   setScenario(name: string | null): FeedView | null {
-    this.priceSource.setScenario(name);
+    if (name === "crash" && this.demoMandateId) {
+      // Past its 30 s lock, the Strategy sells out of a steady fall before the loss limit trips.
+      this.priceSource.setScenario("flash-crash", "latest");
+    } else {
+      this.priceSource.setScenario(name);
+    }
     this.emitState();
     return this.getState().feed;
+  }
+
+  /** Replaces every practice Mandate with a new one, and scripts a price its Strategy buys. */
+  async startDemo(): Promise<ContractId> {
+    if (this.runMode !== "paper") throw new StrategyConflict("The demo only runs in paper mode");
+    this.demoStarting ??= this.replaceDemo().finally(() => {
+      this.demoStarting = null;
+    });
+    return this.demoStarting;
+  }
+
+  private async replaceDemo(): Promise<ContractId> {
+    await Promise.all([...this.mandates.keys()].map((id) => this.stopAgent(id)));
+    this.mandates.clear();
+    this.txs.length = 0;
+
+    await this.createDemoOwner();
+    const deployed = await this.executeOwnerAction({ kind: "deploy", strategyKind: "trend", limits: DEMO_LIMITS });
+    const mandateId = deployed.mandateId!;
+    await this.executeOwnerAction({ kind: "deposit", mandateId, amount: DEMO_DEPOSIT });
+    await this.executeOwnerAction({ kind: "set-mode", mandateId, to: "Normal" });
+    this.demoMandateId = mandateId;
+
+    // The agent subscribes first, so its averages start from the price before the climb.
+    await this.startAgent(mandateId);
+    this.setScenario("lift");
+    return mandateId;
+  }
+
+  async killDemoAgent(): Promise<void> {
+    if (!this.demoMandateId) throw new StrategyConflict("Start the demo first");
+    this.setHeartbeatSending(false, this.demoMandateId);
+    await this.stopAgent(this.demoMandateId);
   }
 
   private handleDecision(entry: ManagedMandate, decision: Decision): void {
@@ -1968,49 +2072,42 @@ export class AgentEngine {
     this.emitState();
   }
 
-  async forceOpen(mandateId: ContractId): Promise<{ tx: TxRecord; contractErrorCode: number | null }> {
+  async forceOpen(
+    mandateId: ContractId,
+    order: ForceOpenOrder = {},
+  ): Promise<{ tx: TxRecord; contractErrorCode: number | null }> {
     const entry = this.requireMandate(mandateId);
-    const tick = this.latestTick ?? (await fetchLiveXlmPrice(this.venue.feedId));
-    const defaultNotional = parseTokenAmount(100_000_000n); // 10 USDC
-    const maxOrder = entry.mandate.limits.maxOrderNotional;
-    const notional = defaultNotional <= maxOrder ? defaultNotional : maxOrder;
-    const margin = parseTokenAmount(30_000_000n); // 3 USDC
+    const tick = await this.currentTick();
+    const { notional, margin } = sizeForceOpen(order, entry.mandate.limits);
 
     if (this.runMode === "paper") {
       const adapter = entry.simAdapter!;
-      let status: "SUCCESS" | "FAILED" = "SUCCESS";
-      let error: string | undefined;
-      let contractErrorCode: number | null = null;
-      if (adapter.lifecycle !== "Active") {
-        status = "FAILED";
-        contractErrorCode = 3;
-        error = "Contract error #3 NotActive";
-      } else if (adapter.mode !== "Normal") {
-        status = "FAILED";
-        contractErrorCode = 4;
-        error = "Contract error #4 ModeForbids";
-      } else {
+      let refusal: SimulationError | null = null;
+      try {
         await adapter.execute(
           entry.mandate,
           { kind: "open", market: this.venue.market, side: "long", notional, margin },
           tick,
         );
-        entry.idleBalance = adapter.idleBalance;
-        entry.positions = await adapter.positions(mandateId);
+      } catch (err) {
+        if (!(err instanceof SimulationError)) throw err;
+        refusal = err;
       }
+      entry.idleBalance = adapter.idleBalance;
+      entry.positions = await adapter.positions(mandateId);
       const hash = syntheticPaperHash(`paper-force-open-${mandateId}`);
       const tx: TxRecord = {
-        at: nowUnix(),
+        at: this.clock.now(),
         mandateId,
         label: "[paper] force_open (unchecked)",
         hash,
-        status,
-        ...(error ? { error } : {}),
+        status: refusal ? "FAILED" : "SUCCESS",
+        ...(refusal ? { error: refusal.message } : {}),
         explorerUrl: null,
       };
       this.recordTx(tx);
       this.emitState();
-      return { tx, contractErrorCode };
+      return { tx, contractErrorCode: refusal?.contractErrorCode ?? null };
     }
 
     const stellar = this.stellar!;
@@ -2022,7 +2119,7 @@ export class AgentEngine {
       market: this.venue.market,
       signedHex: Buffer.from(signed).toString("hex"),
       observedAt: closeTime,
-      savedAt: nowUnix(),
+      savedAt: this.clock.now(),
     };
 
     const priceBound = computePriceBound("open", "long", tick);
@@ -2036,7 +2133,7 @@ export class AgentEngine {
     });
 
     const tx: TxRecord = {
-      at: nowUnix(),
+      at: this.clock.now(),
       mandateId,
       label: "force_open (unchecked)",
       hash: res.txHash,
@@ -2049,8 +2146,8 @@ export class AgentEngine {
     // Log into decisions.jsonl so the decision log also shows the on-chain rejection.
     const sink = new JsonlDecisionSink(defaultDecisionsPath(this.repoRoot, mandateId));
     const decision: Decision = {
-      id: `d-force-${nowUnix()}-${randomBytes(3).toString("hex")}`,
-      at: nowUnix(),
+      id: `d-force-${this.clock.now()}-${randomBytes(3).toString("hex")}`,
+      at: this.clock.now(),
       mandate: mandateId,
       strategy: entry.config.strategy,
       runMode: this.runMode,
@@ -2105,7 +2202,7 @@ export class AgentEngine {
     ) {
       return this.latestReport;
     }
-    const tick = this.latestTick ?? (await fetchLiveXlmPrice(this.venue.feedId));
+    const tick = await this.currentTick();
     const { signed, closeTime: reportTime } = await this.stellar.buildSignedPriceReport(
       tick,
       this.reportSignerSeed,
@@ -2114,7 +2211,7 @@ export class AgentEngine {
       market: this.venue.market,
       signedHex: Buffer.from(signed).toString("hex"),
       observedAt: reportTime,
-      savedAt: nowUnix(),
+      savedAt: this.clock.now(),
     };
     return this.latestReport;
   }
@@ -2137,7 +2234,7 @@ export class AgentEngine {
       }
       const stranger = createEphemeralSigner();
       const ownerBefore = this.ownerUsdcBalance ?? parseTokenAmount(0n);
-      const tick = this.latestTick ?? (await fetchLiveXlmPrice(this.venue.feedId));
+      const tick = await this.currentTick();
       const { bountyPaid, returnedToOwner } = entry.simAdapter!.unwind(
         tick,
         entry.mandate.limits.unwindBounty,
@@ -2155,7 +2252,7 @@ export class AgentEngine {
 
       const hash = syntheticPaperHash(`paper-unwind-${mandateId}`);
       const tx: TxRecord = {
-        at: nowUnix(),
+        at: this.clock.now(),
         mandateId,
         label: "[paper] unwind (stranger)",
         hash,
@@ -2163,7 +2260,7 @@ export class AgentEngine {
         explorerUrl: null,
       };
       this.recordTx(tx);
-      this.emitState();
+      await this.onUnwound(mandateId, returnedToOwner, bountyPaid);
       return {
         tx,
         reason,
@@ -2193,7 +2290,7 @@ export class AgentEngine {
       );
     }
     this.recordTx({
-      at: nowUnix(),
+      at: this.clock.now(),
       mandateId,
       label: "stranger USDC trustline",
       hash: trustRes.txHash,
@@ -2213,7 +2310,7 @@ export class AgentEngine {
       ) {
         priceMap.set(v.market, Uint8Array.from(Buffer.from(this.latestReport.signedHex, "hex")));
       } else {
-        const tick = this.latestTick ?? (await fetchLiveXlmPrice(v.feedId));
+        const tick = await this.currentTick();
         const { signed, closeTime: reportTime } = await stellar.buildSignedPriceReport(
           tick,
           this.reportSignerSeed!,
@@ -2222,7 +2319,7 @@ export class AgentEngine {
           market: v.market,
           signedHex: Buffer.from(signed).toString("hex"),
           observedAt: reportTime,
-          savedAt: nowUnix(),
+          savedAt: this.clock.now(),
         };
         priceMap.set(v.market, signed);
       }
@@ -2235,7 +2332,7 @@ export class AgentEngine {
 
     const unwindRes = await client.unwind(stranger, priceMap);
     const tx: TxRecord = {
-      at: nowUnix(),
+      at: this.clock.now(),
       mandateId,
       label: "unwind (stranger)",
       hash: unwindRes.txHash,
@@ -2260,7 +2357,7 @@ export class AgentEngine {
         : ownerAfter - ownerBefore,
     );
 
-    await this.refreshLiveState();
+    await this.onUnwound(mandateId, returnedToOwner, bountyPaid);
     return {
       tx,
       reason,
@@ -2271,6 +2368,20 @@ export class AgentEngine {
       bountyPaid,
     };
   }
+}
+
+/** An order with no leverage of its own keeps the default order's 3 USDC per 10, and never posts less than 3. */
+function sizeForceOpen(order: ForceOpenOrder, limits: Limits): { notional: TokenAmount; margin: TokenAmount } {
+  const maxOrder = limits.maxOrderNotional;
+  const notional = order.notional ?? (DEFAULT_FORCE_NOTIONAL <= maxOrder ? DEFAULT_FORCE_NOTIONAL : maxOrder);
+  let margin = (notional * DEFAULT_FORCE_MARGIN) / DEFAULT_FORCE_NOTIONAL;
+  if (order.leverageBps !== undefined) {
+    const leverage = BigInt(order.leverageBps);
+    margin = (notional * 10_000n + leverage - 1n) / leverage;
+  } else if (margin < DEFAULT_FORCE_MARGIN) {
+    margin = DEFAULT_FORCE_MARGIN;
+  }
+  return { notional: parseTokenAmount(notional), margin: parseTokenAmount(margin) };
 }
 
 export function computeAdoptCashFlow(

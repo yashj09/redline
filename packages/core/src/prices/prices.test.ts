@@ -8,6 +8,7 @@ import {
   type Limits,
   type PriceTick,
 } from "../domain.js";
+import { Clock } from "../clock.js";
 import { evaluateRisk } from "../risk.js";
 import {
   createPriceSource,
@@ -147,7 +148,7 @@ describe("switchable price source", () => {
     let clock = 1_797_770_000;
     let livePriceStr = "0.1200";
     const src = new SwitchablePriceSource({
-      now: () => parseUnixSeconds(clock),
+      clock: new Clock(1, { nowMs: () => clock * 1000, every: () => () => {} }),
       liveFetcher: async (feedId) => ({
         feedId,
         price: decimalToPrice18(livePriceStr),

@@ -30,6 +30,20 @@ export const SCENARIOS: Readonly<Record<string, ScenarioDefinition>> = {
       return lerp(1.0, 0.85, elapsedSec / 60);
     },
   },
+  "flash-crash": {
+    name: "flash-crash",
+    description: "-6% at once, then on down to 0.85x over 60 seconds",
+    multiplierAt(elapsedSec: number): number {
+      if (elapsedSec <= 0) return 1.0;
+      if (elapsedSec <= 35) return lerp(0.94, 0.91, elapsedSec / 35);
+      return lerp(0.91, 0.85, (elapsedSec - 35) / 25);
+    },
+  },
+  lift: {
+    name: "lift",
+    description: "+1% climb over 10 seconds, then flat at 1.01x",
+    multiplierAt: (elapsedSec) => lerp(1.0, 1.01, elapsedSec / 10),
+  },
   rally: {
     name: "rally",
     description: "+3% linear climb over 40 seconds, then flat at 1.03x",
