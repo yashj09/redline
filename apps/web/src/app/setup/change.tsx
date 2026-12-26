@@ -1,5 +1,5 @@
+import { useEffect } from "react";
 import { useCurrent, useOwner } from "../context";
-import { Button } from "@/components/ui/button";
 import { Failure, GoButton, RouteLink } from "../parts";
 import { go, type Route } from "../route";
 import { rulesOf, type Rules } from "../rules";
@@ -14,20 +14,20 @@ export function Change({ route }: { readonly route: Route }) {
   const current = useCurrent();
   const { busy, edit } = view;
   const before = rulesOf(current);
-  const rules = edit ?? before;
-  const change = (next: Partial<Rules>) => store.setEdit({ ...rules, ...next });
+  const { id } = current;
+  const rules = edit?.id === id ? edit.rules : before;
+  const change = (next: Partial<Rules>) => store.setEdit({ id, rules: { ...rules, ...next } });
   const restarts = current.needsYou || current.status === "stopped";
   const saving = busy === "save";
   const failure = <Failure view={view} tasks={["save"]} />;
 
+  // An edit the owner walked away from must not be waiting for them later.
+  useEffect(() => () => store.setEdit(null), [store]);
+
   const save = async () => {
-    if (await store.save(rules)) go("home");
+    if (await store.save(id, rules)) go("home");
   };
-  const cancel = (
-    <Button variant="link" size="inline" onClick={() => { store.setEdit(null); go("home"); }}>
-      Cancel
-    </Button>
-  );
+  const cancel = <RouteLink to="home">Cancel</RouteLink>;
 
   switch (route) {
     case "change/how":

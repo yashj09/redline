@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import type { TxRecord } from "@/lib/wire";
 import { resultWords } from "../account-words";
 import { useCurrent, useOwner } from "../context";
@@ -41,7 +42,13 @@ export function History() {
         title="It hasn’t done anything yet."
         sub={<p>Every decision it makes shows up here.</p>}
         band={<LineLabels limit={current.limit} />}
-        field={<p className="frame-still">No trades</p>}
+        field={
+          <Empty variant="floor">
+            <EmptyHeader>
+              <EmptyTitle>No trades</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        }
         actions={<GoButton onClick={() => go("home")}>Back to home</GoButton>}
       />
     );
@@ -146,7 +153,7 @@ function EarlierDay({ day, name, txs }: { readonly day: Day; readonly name: stri
       <CollapsibleTrigger className="mx-gutter flex w-[calc(100%-2*var(--gutter))] cursor-pointer flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-b-8 border-foreground pb-3 text-left">
         <b className="font-[680] group-hover/day:underline">{name}</b>
         <span className="text-note text-muted-foreground">
-          {count(closed, "trade")}. {closed > 0 && `${madeWords(day.made)} `}
+          {count(closed, "trade")}. {closed > 0 && day.made !== null && `${madeWords(day.made)} `}
           {refusedWords(day.refused.length)}
         </span>
       </CollapsibleTrigger>

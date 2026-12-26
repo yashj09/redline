@@ -135,7 +135,14 @@ function MoveWords({ plan }: { readonly plan: RefinancePlanView | AdoptableLoanP
 
 function PlanTrouble({ loading, error }: { readonly loading: boolean; readonly error: string | null }) {
   if (loading) return <Skeleton className="h-14 w-full" />;
-  return error && <p className="text-brake">{error}</p>;
+  return (
+    error && (
+      <Alert variant="destructive">
+        <AlertTitle>Couldn’t read your loans.</AlertTitle>
+        <AlertDescription>{error}</AlertDescription>
+      </Alert>
+    )
+  );
 }
 
 function CheckAgain({ busy, onClick }: { readonly busy: boolean; readonly onClick: () => void }) {

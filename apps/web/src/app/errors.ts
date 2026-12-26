@@ -6,6 +6,16 @@ interface Situation {
   readonly wallet: number | null;
 }
 
+/** The account is ended, but its money has not left it. */
+export class MoneyStillInside extends Error {
+  constructor(cause: unknown) {
+    super(messageOf(cause), { cause });
+  }
+}
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+const NOT_APPROVED = /declin|reject|denied|user closed|closed the modal|cancel/i;
+
 type Reply = string | ((situation: Situation) => string);
 
 const noMoney = ({ live, wallet }: Situation): string => {
@@ -27,16 +37,21 @@ const REPLIES: readonly (readonly [RegExp, Reply])[] = [
   [/#74[01]\b/, "The signed price was too old by the time it arrived. Try again."],
   [/#714\b/, "The market is full right now. Try again in a few minutes."],
   [/another Owner/i, "This agent belongs to another wallet. Connect that wallet, then try again."],
+  [/demo wallet owns/i, "This demo wallet still owns an agent. Take its money out first, then make a new one."],
   [/No owner connected/i, "Connect a wallet first, then try again."],
   [/changing strategy/i, "It has a trade open. Change how it trades once that is sold."],
-  [/declin|reject|denied|user closed|closed the modal|cancel/i, "You didn\u2019t approve it in your wallet, so nothing was sent. Try again when you\u2019re ready."],
+  [NOT_APPROVED, "You didn\u2019t approve it in your wallet, so nothing was sent. Try again when you\u2019re ready."],
   [/friendbot/i, "The testnet faucet isn\u2019t answering. Wait a minute, then try again."],
   [/failed to fetch|networkerror|load failed|HTTP 50\d|timed? ?out|transient|unexpected end of JSON|invalid JSON/i, ({ live }) =>
     live ? "No answer from the agent or from testnet. Check that both are up, then try again." : "No answer. Check your connection, then try again."],
 ];
 
 export function plainError(error: unknown, situation: Situation): string {
-  const text = error instanceof Error ? error.message : String(error);
+  const text = messageOf(error);
+  if (error instanceof MoneyStillInside) {
+    const why = NOT_APPROVED.test(text) ? "You didn\u2019t approve the last step." : plainError(error.cause, situation);
+    return `The agent is stopped for good, but the money is still in the account. ${why} Finish taking it out when you\u2019re ready.`;
+  }
   const reply = REPLIES.find(([pattern]) => pattern.test(text))?.[1];
   if (reply) return typeof reply === "string" ? reply : reply(situation);
   return `That didn\u2019t work. Try again in a moment. The reason given was \u201c${text.slice(0, 160)}\u201d.`;

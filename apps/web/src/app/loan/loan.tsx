@@ -21,6 +21,7 @@ export function Loan() {
   const { view } = useOwner();
   const account = useCurrent();
   const { lending, strategyKind } = account.row;
+  const closed = account.status === "closed";
   const { loan } = lending;
   const feed = view.state?.feed ?? null;
   const { loanTx } = view;
@@ -51,24 +52,29 @@ export function Loan() {
                 title={loanTitle(loan, feed)}
                 text={
                   <>
-                    <p>{loanRisk(loan, strategyKind, feed)}</p>
+                    {closed && <p>Its account is closed. Repay the loan, and the XLM behind it goes to your wallet.</p>}
+                    <p>{loanRisk(loan, account, feed)}</p>
                     <p>
                       It costs {yearly(loan.borrowAprPct)} in{" "}
                       <ExplorerLink href={contractExplorerUrl(loan.pool)}>{loan.poolName}</ExplorerLink>. Its health is{" "}
                       {loan.healthFeed?.toFixed(2) ?? "unknown"} at our price and {loan.healthBlend?.toFixed(2) ?? "unknown"} at
-                      Blend’s. Blend can sell the XLM at 1.00. The guard starts below {loan.triggerHealth.toFixed(2)} and stops
-                      above {loan.releaseHealth.toFixed(2)}.
+                      Blend’s. Blend can sell the XLM at 1.00.
+                      {!closed && ` The guard starts below ${loan.triggerHealth.toFixed(2)} and stops above ${loan.releaseHealth.toFixed(2)}.`}
                     </p>
                   </>
                 }
               >
-                <RepayLoan loan={loan} lending={lending} />
+                <RepayLoan loan={loan} lending={lending} closed={closed} />
               </LoanPart>
             )}
-            {loan ? <Refinance account={account} lending={lending} /> : <NewLoan account={account} lending={lending} />}
-            {!loan && <AdoptLoan account={account} />}
-            {strategyKind !== GUARD && <GuardIt />}
-            <IdleMoney account={account} lending={lending} />
+            {!closed && (
+              <>
+                {loan ? <Refinance account={account} lending={lending} /> : <NewLoan account={account} lending={lending} />}
+                {!loan && <AdoptLoan account={account} />}
+                {strategyKind !== GUARD && <GuardIt />}
+                <IdleMoney account={account} lending={lending} />
+              </>
+            )}
           </div>
         )
       }

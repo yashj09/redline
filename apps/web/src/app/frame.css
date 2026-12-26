@@ -174,15 +174,6 @@
     font-weight: 600;
     line-height: 1.2;
   }
-  .frame-pick {
-    position: absolute;
-    inset-block: 0;
-    z-index: 3;
-    cursor: pointer;
-  }
-  .frame-pick:focus-visible {
-    outline-offset: -3px;
-  }
   .frame-grab {
     cursor: ns-resize;
     touch-action: none;

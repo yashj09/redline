@@ -1,5 +1,6 @@
 import { usd } from "../stage/money";
 import type { Account, Status } from "./account";
+import { cashIn } from "./taking";
 
 export interface AttentionWords {
   readonly title: string;
@@ -18,8 +19,10 @@ export interface AttentionWords {
 const inMarket = ({ inMarket: amount }: Account, otherwise: string): string =>
   amount > 0 ? `${usd(amount)} of it is in the market with nobody watching.` : otherwise;
 
-const outNote = ({ inMarket: amount, worth }: Account): string =>
-  amount > 0 ? "It sells the open trade first, at a fresh signed price." : `${usd(worth)} back to your wallet.`;
+function outNote({ inMarket: amount, worth, row }: Account): string {
+  if (row.lending.loan) return "Take cash out, or close it. Closing pays the loan first.";
+  return amount > 0 ? "It sells the open trade first, at a fresh signed price." : `${usd(worth)} back to your wallet.`;
+}
 
 type Words = Pick<AttentionWords, "title" | "sub" | "lead" | "body"> & Partial<AttentionWords>;
 
@@ -77,7 +80,7 @@ const WORDS: Partial<Readonly<Record<Status, (account: Account, error: string | 
   ended: (account) => ({
     title: "You closed it, but the money isn\u2019t out yet.",
     sub: "Nothing new can open. One more step sends everything back to you.",
-    lead: `${usd(account.worth)} is still in the account.`,
+    lead: `${usd(cashIn(account))} is still in the account.`,
     body: account.inMarket > 0 ? `${usd(account.inMarket)} of it is in a trade that has to be sold first.` : "",
     again: "",
     rules: false,

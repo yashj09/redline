@@ -50,6 +50,16 @@ export function saveKeypairFile(filePath: string, kp: Keypair): void {
   });
 }
 
+export const demoOwnerPath = (repoRoot: string): string => resolve(repoRoot, ".local", "demo-owner.json");
+
+/** Keeps the last key under its own address, because a Mandate this process could not read may still belong to it. */
+export function saveDemoOwner(repoRoot: string, kp: Keypair): void {
+  const path = demoOwnerPath(repoRoot);
+  const last = loadKeypairFile(path);
+  if (last) saveKeypairFile(resolve(repoRoot, ".local", `demo-owner-${last.publicKey()}.json`), last);
+  saveKeypairFile(path, kp);
+}
+
 export function mandateConfigPath(repoRoot: string, mandateId: ContractId): string {
   return resolve(defaultAgentDir(repoRoot, mandateId), "config.json");
 }
@@ -171,15 +181,17 @@ export function appendMandateTx(repoRoot: string, tx: TxRecord): void {
   appendFileSync(path, `${stringifyWithBigInt(tx)}\n`, "utf8");
 }
 
+/** Older logs also hold every Heartbeat. */
+const isHeartbeat = (line: string): boolean => line.includes('"label":"heartbeat"');
+
 export function readMandateTxs(repoRoot: string, mandateId: ContractId, limit = 100): TxRecord[] {
   const path = mandateTxsPath(repoRoot, mandateId);
   if (!existsSync(path)) return [];
   const raw = readFileSync(path, "utf8").trim();
   if (!raw) return [];
-  const lines = raw.split(/\r?\n/);
-  const slice = lines.slice(Math.max(0, lines.length - limit));
+  const lines = raw.split(/\r?\n/).filter((line) => !isHeartbeat(line));
   const out: TxRecord[] = [];
-  for (const line of slice) {
+  for (const line of lines.slice(Math.max(0, lines.length - limit))) {
     try {
       const parsed = JSON.parse(line) as {
         at: number;

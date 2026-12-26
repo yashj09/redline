@@ -75,10 +75,16 @@ const OWNER_WORDS: readonly (readonly [RegExp, (label: string) => Words])[] = [
   [/^refinance/, () => ({ title: "The loan moved to the newer pool.", detail: "It was one transaction." })],
 ];
 
+const plainLabel = ({ label }: TxRecord): string => label.replace(/^\[paper\] /, "");
+
+/** When the account closed, or null while it is open. */
+export const closedAt = (txs: readonly TxRecord[]): number | null =>
+  txs.find((tx) => tx.status === "SUCCESS" && /^(owner unwind|unwind \(stranger\))/.test(plainLabel(tx)))?.at ?? null;
+
 /** What the owner, or a passer-by, did to the account. Trades and check-ins are not here. */
 export function ownerActs(txs: readonly TxRecord[]): readonly Entry[] {
   const entries = [...txs].reverse().flatMap((tx): readonly Entry[] => {
-    const label = tx.label.replace(/^\[paper\] /, "");
+    const label = plainLabel(tx);
     const words = OWNER_WORDS.find(([pattern]) => pattern.test(label))?.[1](label);
     if (!words) return [];
     const failed = tx.status === "FAILED" ? { detail: "It didn\u2019t go through." } : {};

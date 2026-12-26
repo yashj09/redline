@@ -27,6 +27,7 @@ export function HowScreen({ limit, strategy, onStrategy, locked = null, step, ac
       field={null}
       side={
         <RadioGroup
+          variant="lines"
           aria-label="How it trades"
           value={strategy}
           disabled={locked !== null}

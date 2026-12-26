@@ -90,6 +90,28 @@ describe("a day in plain words", () => {
   });
 });
 
+describe("closing the account with a trade open", () => {
+  const log = [trade("open", NOON, 0.1163)].reduce(append, EMPTY_LOG);
+  const closedBy = (label: string, over: Partial<TxRecord> = {}) =>
+    historyOf(log, [{ ...ownerTx(label, NOON + 60), ...over }], NOON + 500)[0]!;
+
+  it.each(["[paper] owner unwind()", "owner unwind()", "unwind (stranger)"])("ends the trade there, for %s", (label) => {
+    const day = closedBy(label);
+    expect(day.entries[1]!.title).toBe("Bought $10 of XLM at $0.1163, sold when the account closed.");
+    expect(day.trades[0]).toMatchObject({ to: NOON + 60, exit: null, made: null });
+  });
+
+  it("claims no price and no result, because the log has neither", () => {
+    const day = closedBy("owner unwind()");
+    expect(day.entries[1]!.detail).not.toMatch(/\$|Made|Lost|even/);
+    expect(day.made).toBeNull();
+  });
+
+  it("leaves the trade open when closing failed", () => {
+    expect(closedBy("owner unwind()", { status: "FAILED" }).trades[0]!.to).toBeNull();
+  });
+});
+
 describe("the agent's log", () => {
   it("joins the two lists it is loaded from, in order and without repeats", () => {
     const stop = decide(NOON + 5, { intentKind: "set-mode", intentTo: "Stopped" });

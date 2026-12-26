@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
-import { price18ToNumber } from "@/lib/wire";
+import { price18ToNumber, type ContractId } from "@/lib/wire";
 import { shortUsd, usd, xlmPrice } from "@/stage/money";
 import { accountCaption, homeTitle, isEmpty, lastWords, resultWords } from "./account-words";
 import { MOST_ON_HOME, type Account } from "./account";
@@ -9,7 +10,8 @@ import { useCurrent, useOwner } from "./context";
 import { heightUnder, measure, onPhone, useDrawing } from "./figures";
 import { Frame, LineLabels } from "./frame";
 import { fuseLeft, nextCheckIn } from "./fuse";
-import { LoanLine } from "./loan/loan-line";
+import { LoanLine, OwedLine } from "./loan/loan-line";
+import { loanTitle, xlm } from "./loan/loan-words";
 import { ActionBar, Choice, Failure, GoButton, RouteLink } from "./parts";
 import { go } from "./route";
 import { StopSheet } from "./stop-sheet";
@@ -33,19 +35,29 @@ function columns(accounts: readonly Account[], current: Account, width: number):
 }
 
 export function Home() {
-  const { open } = useOwner().view.accounts;
+  const { store, view } = useOwner();
+  const { open, current } = view.accounts;
+  // The owner was reading about a closed agent, and is now back with the ones that work.
+  const looksBack = open.length > 0 && current?.status === "closed";
+  useEffect(() => {
+    if (looksBack) store.choose(null);
+  }, [looksBack, store]);
+  if (looksBack) return null;
   return open.length > 0 ? <OpenHome /> : <ClosedHome />;
 }
+
+const sentences = (lines: readonly string[]) => lines.map((line) => <span key={line} className="block">{line} </span>);
 
 function ClosedHome() {
   const { view } = useOwner();
   const current = useCurrent();
+  const { loan } = current.row.lending;
   return (
     <Frame
-      title={homeTitle(view.accounts)}
-      sub={<p>{resultWords([])}</p>}
+      title={sentences(homeTitle(view.accounts))}
+      sub={<p>{loan ? loanTitle(loan, view.state?.feed ?? null) : resultWords([])}</p>}
       band={<LineLabels limit={current.limit} />}
-      field={<p className="frame-still">Nothing left in it</p>}
+      field={<p className="frame-still">{loan ? "Only the loan is left" : "Nothing left in it"}</p>}
       floor={<i className="inset-x-0" style={{ "--fuse": 0 } as React.CSSProperties} />}
       side={
         <>
@@ -53,8 +65,23 @@ function ClosedHome() {
           <RouteLink to="history">See everything it did</RouteLink>
         </>
       }
-      caption={<p className="font-[680]">An account closes for good. A new agent gets a new one.</p>}
-      actions={<GoButton onClick={() => go("setup")}>Set up a new agent</GoButton>}
+      caption={
+        <p className="font-[680]">
+          {loan
+            ? `Its cash could not repay all of the loan. Repay the rest, and the ${xlm(loan.collateralAmount)} behind it comes back to you.`
+            : "An account closes for good. A new agent gets a new one."}
+        </p>
+      }
+      actions={
+        loan ? (
+          <>
+            <GoButton onClick={() => go("loan")}>Repay the loan</GoButton>
+            <RouteLink to="setup">Set up a new agent</RouteLink>
+          </>
+        ) : (
+          <GoButton onClick={() => go("setup")}>Set up a new agent</GoButton>
+        )
+      }
     />
   );
 }
@@ -63,7 +90,7 @@ function OpenHome() {
   const { store, view, live } = useOwner();
   const current = useCurrent();
   const [stopping, setStopping] = useState(false);
-  const { shown, open } = view.accounts;
+  const { shown, open, owing } = view.accounts;
   const many = shown.length > 1;
   const { state, busy, options } = view;
 
@@ -104,7 +131,7 @@ function OpenHome() {
     <>
       <Frame
         ref={root}
-        title={homeTitle(view.accounts).map((sentence) => <span key={sentence} className="block">{sentence} </span>)}
+        title={sentences(homeTitle(view.accounts))}
         sub={<p>{resultWords(open)}</p>}
         band={
           <>
@@ -137,19 +164,27 @@ function OpenHome() {
                 )}
               </div>
             ))}
-            {many &&
-              shown.map((account) => (
-                <button
-                  key={account.id}
-                  type="button"
-                  className="frame-pick"
-                  data-agent={account.id}
-                  data-part="pick"
-                  aria-pressed={account.id === current.id}
-                  aria-label={`${wordsFor(account.row.strategyKind, options).name}. ${usd(account.inMarket)} in the market, limit ${usd(account.limit)}.`}
-                  onClick={() => store.choose(account.id)}
-                />
-              ))}
+            {many && (
+              <ToggleGroup
+                variant="area"
+                size="area"
+                aria-label="Your agents"
+                value={[current.id]}
+                onValueChange={([id]) => {
+                  if (id) store.choose(id as ContractId);
+                }}
+              >
+                {shown.map((account) => (
+                  <ToggleGroupItem
+                    key={account.id}
+                    value={account.id}
+                    data-agent={account.id}
+                    data-part="pick"
+                    aria-label={`${wordsFor(account.row.strategyKind, options).name}. ${usd(account.inMarket)} in the market, limit ${usd(account.limit)}.`}
+                  />
+                ))}
+              </ToggleGroup>
+            )}
           </>
         }
         floor={shown.map((account) => <i key={account.id} data-agent={account.id} data-part="floor" />)}
@@ -228,6 +263,11 @@ function OpenHome() {
               </div>
             )}
             {live && <LoanLine account={current} />}
+            {owing.length > 0 && (
+              <div className="mx-gutter mt-8 flex flex-col gap-3">
+                {owing.map((account) => <OwedLine key={account.id} account={account} />)}
+              </div>
+            )}
           </>
         }
       />

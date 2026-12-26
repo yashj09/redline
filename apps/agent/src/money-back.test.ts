@@ -1,3 +1,4 @@
+import { Keypair } from "@stellar/stellar-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startPractice, type Practice } from "./practice.test-utils.js";
 
@@ -96,7 +97,7 @@ describe("withdraw", () => {
     expect((await act("withdraw")).status).toBe(400);
     expect((await act("withdraw", { amount: "1.5" })).status).toBe(400);
 
-    await practice.post("/api/demo/owner");
+    await practice.post("/api/owner/connect", { address: Keypair.random().publicKey() });
     const newcomer = practice.ownerBalance();
     expect((await withdraw("all")).status).toBe(409);
     expect(practice.ownerBalance()).toBe(newcomer);

@@ -21,7 +21,7 @@ const WHY_OPENED: Reasons = [
   ["rich perp", "Two markets disagreed on the price."],
   ["cheap perp", "Two markets disagreed on the price."],
   ["loan health", "The loan needed cover."],
-  ["operator triggered", "You sent it past the agent\u2019s own checks."],
+  ["sent past the Agent's own checks", "You sent it past the agent\u2019s own checks."],
 ];
 
 const WHY_CLOSED: Reasons = [

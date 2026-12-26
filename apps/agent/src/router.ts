@@ -307,11 +307,6 @@ async function route(engine: AgentEngine, request: ApiRequest): Promise<ApiReply
     return reply(200, { mandateId, state: engine.getState() });
   }
 
-  if (method === "POST" && path === "/api/demo/kill-agent") {
-    await engine.killDemoAgent();
-    return reply(200, { ok: true, state: engine.getState() });
-  }
-
   if (method === "POST" && path === "/api/owner/connect") {
     const body = await request.readBody();
     if (typeof body.address !== "string") {

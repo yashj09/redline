@@ -13,7 +13,7 @@ import { AmountInput, Failure, GoButton, RouteLink } from "./parts";
 import { go } from "./route";
 import { cents, readAmount } from "./rules";
 import { heldBy } from "./setup/held-by";
-import { choiceOf, offer, type Choice, type Taking } from "./taking";
+import { cashIn, choiceOf, offer, type Choice, type Taking } from "./taking";
 
 const KEY_STEPS: Readonly<Record<string, number>> = {
   ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 5, PageDown: -5, End: Infinity, Home: -Infinity,
@@ -33,7 +33,10 @@ export function Withdraw() {
   const agreed = useRef(newest);
   if (busy !== "take" && newest.status !== "closed") agreed.current = newest;
   const current = agreed.current;
-  const { worth, free, limit } = current;
+  const { free, limit, row } = current;
+  const cash = cashIn(current);
+  const { loan } = row.lending;
+  const finishing = row.lifecycle === "Killed";
   const [chosen, setChosen] = useState<Choice | null>(null);
   const [typed, setTyped] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -49,68 +52,71 @@ export function Withdraw() {
   const typedAmount = typed === null ? amount : readAmount(typed);
   const problem =
     typedAmount === null ? "Type an amount, like 5 or 12.50."
-      : typedAmount > worth + CLOSE ? `There is ${usd(worth)} in the account.`
+      : typedAmount > cash + CLOSE ? `There is ${usd(cash)} in the account.`
         : !all && typedAmount > free + 0.004
-          ? `${usd(free)} can leave while the ${current.inMarket > 0 ? "trade is open" : "rest is lent out"}. Take that, or all of it.`
+          ? `${usd(free)} can leave while the ${current.inMarket > 0 ? "trade is open" : "rest is lent out"}. Take that${loan ? "" : ", or all of it"}.`
           : null;
 
   return (
     <>
       <Frame
         title="Take money out."
-        sub={<p>You have {usd(worth)}. It can only go to your wallet, <span className="whitespace-nowrap">{wallet}</span>.</p>}
+        sub={<p>You have {usd(cash)}{loan && ", besides the loan"}. It can only go to your wallet, <span className="whitespace-nowrap">{wallet}</span>.</p>}
         band={<LineLabels limit={limit} right={heldBy(live)} />}
         {...useSplit(current, taking, (next) => { setTyped(null); setChosen(next); })}
         side={
           <>
-            <AmountInput
-              id="amount"
-              label="Drag, or type an amount"
-              value={typed ?? amount.toFixed(2)}
-              error={problem}
-              disabled={running}
-              onChange={(text) => {
-                setTyped(text);
-                const next = readAmount(text);
-                if (next !== null) setChosen(choiceOf(next, current));
-              }}
-              onBlur={() => { if (!problem) setTyped(null); }}
-            >
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton
-                  size="sm"
-                  variant={all ? "default" : "secondary"}
-                  aria-pressed={all}
-                  disabled={running}
-                  onClick={() => { setTyped(null); setChosen("all"); }}
-                >
-                  All
-                </InputGroupButton>
-              </InputGroupAddon>
-            </AmountInput>
+            {!finishing && (
+              <AmountInput
+                id="amount"
+                label="Drag, or type an amount"
+                value={typed ?? amount.toFixed(2)}
+                error={problem}
+                disabled={running}
+                onChange={(text) => {
+                  setTyped(text);
+                  const next = readAmount(text);
+                  if (next !== null) setChosen(choiceOf(next, current));
+                }}
+                onBlur={() => { if (!problem) setTyped(null); }}
+              >
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton
+                    size="sm"
+                    variant={all ? "default" : "secondary"}
+                    aria-pressed={all}
+                    disabled={running}
+                    onClick={() => { setTyped(null); setChosen("all"); }}
+                  >
+                    All
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </AmountInput>
+            )}
             {!problem && (
               <p>
                 <b className="font-[680]">{taking.lead}</b> {taking.body}
               </p>
             )}
             {current.lent > 0 && !all && <RouteLink to="loan">See what is lent out</RouteLink>}
+            {taking.loan === "open" && <RouteLink to="loan">Repay the loan first</RouteLink>}
             <Failure view={view} tasks={["take"]} />
           </>
         }
         caption={
           <p>
-            <b className="font-[680]">You get {all && current.inMarket > 0 ? "about " : ""}{usd(amount)}.</b>{" "}
-            {all ? "The account closes." : `${usd(cents(worth - amount))} stays with the agent.`}
+            <b className="font-[680]">You get {all && (current.inMarket > 0 || loan) ? "about " : ""}{usd(amount)}.</b>{" "}
+            {all ? "The account closes." : `${usd(cents(cash - amount))} stays with the agent.`}
           </p>
         }
         actions={
           <>
             <GoButton
-              disabled={amount <= 0 || problem !== null || busy !== null}
+              disabled={(amount <= 0 && !finishing) || problem !== null || busy !== null}
               running={running}
               onClick={() => setConfirming(true)}
             >
-              {running ? (waiting ?? "Sending it") : amount > 0 ? `Take out ${usd(amount)}` : "Pick an amount"}
+              {running ? (waiting ?? "Sending it") : finishing ? "Finish taking it out" : amount > 0 ? `Take out ${usd(amount)}` : "Pick an amount"}
             </GoButton>
             {!running && <RouteLink to="home">Cancel</RouteLink>}
           </>
@@ -136,15 +142,17 @@ export function Withdraw() {
 }
 
 /** The field, split between what stays above and what is yours below. Dragging moves the split. */
-function useSplit(account: Account, { amount, all }: Taking, onChoice: (choice: Choice) => void) {
-  const { worth, free } = account;
+function useSplit(account: Account, { amount, all, loan }: Taking, onChoice: (choice: Choice) => void) {
+  const { free } = account;
+  const cash = cashIn(account);
+  const every = account.row.lending.loan ? free : "all";
   const field = useRef<HTMLDivElement>(null);
   const ink = useRef<HTMLDivElement>(null);
   const [stays, yours] = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
   const [staysTag, yoursTag] = [useRef<HTMLSpanElement>(null), useRef<HTMLSpanElement>(null)];
   const knob = useRef<HTMLSpanElement>(null);
   const drag = useRef<{ readonly y: number; readonly amount: number } | null>(null);
-  const perDollar = () => field.current!.clientHeight / Math.max(worth, 1);
+  const perDollar = () => field.current!.clientHeight / Math.max(cash, 1);
 
   useDrawing(({ now, tweens, draw }) => {
     const { left, height, full } = measure(field.current!);
@@ -154,7 +162,7 @@ function useSplit(account: Account, { amount, all }: Taking, onChoice: (choice: 
     const pad = onPhone() ? 9 : 14;
     const width = full - left - HANDLE_WIDTH;
     const room = (space: number) => (space - pad * 2 > MIN_FIGURE ? space - pad * 2 : 0);
-    draw(stays.current, usd(worth - amount), { x: left, y: rest - pad + 4, width, height: room(rest) && room(rest) + 4 });
+    draw(stays.current, usd(cash - amount), { x: left, y: rest - pad + 4, width, height: room(rest) && room(rest) + 4 });
     draw(yours.current, usd(amount), { x: left, y: height - pad, width, height: room(mine) });
     ink.current!.style.height = `${mine}px`;
     staysTag.current!.style.opacity = rest > TAG_ROOM ? "1" : "0";
@@ -164,7 +172,7 @@ function useSplit(account: Account, { amount, all }: Taking, onChoice: (choice: 
 
   /** Between what is free and everything there is nothing to pick, so a drag snaps to the nearer one. */
   const set = (next: number) => {
-    if (next >= worth - CLOSE || next > (free + worth) / 2) onChoice("all");
+    if (next >= cash - CLOSE || next > (free + cash) / 2) onChoice(every);
     else onChoice(Math.max(0, Math.min(free, Math.round(next * 2) / 2)));
   };
   const stop = () => { drag.current = null; };
@@ -177,7 +185,7 @@ function useSplit(account: Account, { amount, all }: Taking, onChoice: (choice: 
       tabIndex: 0,
       "aria-label": "Amount to take out",
       "aria-valuemin": 0,
-      "aria-valuemax": worth,
+      "aria-valuemax": cash,
       "aria-valuenow": amount,
       "aria-valuetext": all ? `Everything, ${usd(amount)}` : usd(amount),
       onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
@@ -194,8 +202,8 @@ function useSplit(account: Account, { amount, all }: Taking, onChoice: (choice: 
         const step = KEY_STEPS[event.key];
         if (!step) return;
         event.preventDefault();
-        if (step > 0) onChoice(amount + step <= free ? cents(amount + step) : amount < free ? free : "all");
-        else onChoice(all && free < worth ? free : Math.max(0, cents(amount + step)));
+        if (step > 0) onChoice(amount + step <= free ? cents(amount + step) : amount < free ? free : every);
+        else onChoice(all && free < cash ? free : Math.max(0, cents(amount + step)));
       },
     },
     field: (
@@ -206,7 +214,7 @@ function useSplit(account: Account, { amount, all }: Taking, onChoice: (choice: 
         <span ref={knob} className="frame-knob">
           <MoveVerticalIcon strokeWidth={3} />
         </span>
-        <span ref={staysTag} className="frame-tag top-3 md:top-4">Stays</span>
+        <span ref={staysTag} className="frame-tag top-3 md:top-4">{loan ? "Loan" : "Stays"}</span>
         <span ref={yoursTag} className="frame-tag bottom-3 text-background md:bottom-4">Yours</span>
       </div>
     ),

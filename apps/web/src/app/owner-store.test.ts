@@ -16,18 +16,23 @@ let practice: Practice;
 let store: OwnerStore;
 /** Owner actions the Agent received, by kind. */
 let sent: string[];
+/** The next request of this kind, or to this path, fails. */
 let break_: { readonly kind: string; readonly when: "before" | "after"; readonly error: string } | null;
 
 beforeEach(async () => {
   practice = await startPractice();
   sent = [];
   break_ = null;
+  const kept = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value),
+  });
   transport.agentFetch.mockImplementation(async (path, init) => {
     const url = new URL(path, "http://agent.invalid");
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
     const kind = String(body.kind ?? "");
     if (kind) sent.push(kind);
-    const fault = break_?.kind === kind ? break_ : null;
+    const fault = break_?.kind === (kind || url.pathname) ? break_ : null;
     if (fault) break_ = null;
     if (fault?.when === "before") return Response.json({ error: fault.error }, { status: 409 });
     const { status, body: reply } = await handleApiRequest(practice.engine, {
@@ -102,16 +107,24 @@ describe("running it", () => {
   beforeEach(trading);
 
   it("moves the line under an open trade: the trade stays, and there is no room", async () => {
-    expect(await store.save({ ...rulesOf(current()), limit: 5 })).toBe(true);
+    expect(await store.save(current().id, { ...rulesOf(current()), limit: 5 })).toBe(true);
     expect(current()).toMatchObject({ limit: 5, inMarket: 10, room: -5, status: "trading" });
     expect(accountCaption(current())).toBe("$10.00 in the market, over your new line. It can only sell.");
     expect(sent.at(-1)).toBe("set-limits");
   });
 
-  it("will not change how it trades while a trade is open, and does it once it is flat", async () => {
-    expect(await store.save({ ...rulesOf(current()), strategy: "breakout" })).toBe(false);
+  it("will not change how it trades while a trade is open, and leaves the agent and its rules as they were", async () => {
+    expect(await store.save(current().id, { ...rulesOf(current()), strategy: "breakout", limit: 30 })).toBe(false);
     expect(view().failure!.text).toMatch(/has a trade open/);
-    expect(current().row.strategyKind).toBe("trend");
+    expect(current()).toMatchObject({ limit: 20, status: "trading", row: { strategyKind: "trend", agentRunning: true } });
+  });
+
+  it("starts the agent again when changing how it trades fails after it was stopped", async () => {
+    await store.crash();
+    await until(() => current().status === "locked");
+    break_ = { kind: "/api/agent/strategy", when: "before", error: "Changing strategy requires no open positions" };
+    expect(await store.save(current().id, { ...rulesOf(current()), strategy: "breakout" })).toBe(false);
+    expect(current().row).toMatchObject({ strategyKind: "trend", agentRunning: true });
   });
 
   it("locks itself in a crash, says so, and trades again when the owner lets it", async () => {
@@ -173,6 +186,101 @@ describe("taking money out", () => {
     expect(view().payout).toMatchObject({ sold: true, left: 0, by: "owner" });
     expect(sent.filter((kind) => kind === "kill")).toHaveLength(1);
     expect(homeTitle(view().accounts)).toEqual(["Your agent is closed."]);
+  });
+});
+
+describe("closing it in two signatures", () => {
+  beforeEach(async () => {
+    await trading();
+    await practice.pass(40);
+  });
+
+  it("says the agent is stopped for good when only the first one is given, and finishes later", async () => {
+    break_ = { kind: "unwind", when: "before", error: "The user rejected this request." };
+    expect(await store.takeAll()).toBe(false);
+    expect(view().failure!.text).toMatch(/stopped for good.*still in the account.*didn\u2019t approve/);
+    expect(view().failure!.text).not.toMatch(/nothing was sent/);
+    expect(current()).toMatchObject({ status: "ended", needsYou: true });
+
+    expect(await store.takeAll()).toBe(true);
+    expect(sent.filter((kind) => kind === "kill")).toHaveLength(1);
+    expect(view().payout).toMatchObject({ closed: true, sold: true });
+  });
+
+  it("says nothing was sent when the first one is refused", async () => {
+    break_ = { kind: "kill", when: "before", error: "The user rejected this request." };
+    expect(await store.takeAll()).toBe(false);
+    expect(view().failure!.text).toMatch(/nothing was sent/);
+    expect(current().status).toBe("trading");
+  });
+});
+
+describe("an agent whose time is up", () => {
+  const LEDGERS = 25;
+  const daysLeft = () => (current().row.limits.expiresAtLedger - current().row.heartbeat.currentLedger) / 17_280;
+
+  beforeEach(async () => {
+    store.setDraft({ days: LEDGERS / 17_280 });
+    expect(await store.startSetup()).toBe(true);
+    await practice.pass(LEDGERS * 5 + 10);
+    expect(current().status).toBe("expired");
+  });
+
+  it("offers 30 more days, and gets them with nothing else changed", async () => {
+    const rules = rulesOf(current());
+    expect(rules.days).toBe(30);
+    expect(await store.save(current().id, rules)).toBe(true);
+    expect(daysLeft()).toBeCloseTo(30, 1);
+    expect(current().status).toBe("trading");
+  });
+
+  it("can have its rules changed, for as long as the owner says", async () => {
+    expect(await store.save(current().id, { ...rulesOf(current()), limit: 12, days: 7 })).toBe(true);
+    expect(daysLeft()).toBeCloseTo(7, 1);
+    expect(current()).toMatchObject({ status: "trading", limit: 12 });
+  });
+});
+
+describe("with two agents", () => {
+  const ids = () => view().accounts.open.map(({ id }) => id);
+  const enrich = (mandateId: string) =>
+    practice.post("/api/owner/actions", { kind: "deposit", mandateId, amount: "150000000" });
+
+  beforeEach(async () => {
+    for (const deposit of [15, 10]) {
+      store.setDraft({ deposit, strategy: "carry" });
+      expect(await store.startSetup()).toBe(true);
+    }
+  });
+
+  it("stays on the agent it shows when another one becomes worth more", async () => {
+    store.choose(null);
+    const [first, second] = ids();
+    expect(current().id).toBe(first);
+    await enrich(second!);
+    await practice.pass(5);
+    expect(current().id).toBe(first);
+    await store.take(5);
+    expect(view().accounts.open.map(({ worth }) => worth)).toEqual([10, 25]);
+  });
+
+  it("shows the same agent after a reload", async () => {
+    const [first, second] = ids();
+    store.choose(second!);
+    store = new OwnerStore();
+    await until(() => view().state !== null);
+    expect([first, current().id]).toEqual([first, second]);
+  });
+
+  it("saves an edit to the agent it was made on, and drops it on the way to another", async () => {
+    const [first, second] = ids();
+    store.choose(first!);
+    const rules = { ...rulesOf(current()), limit: 33 };
+    store.setEdit({ id: first!, rules });
+    store.choose(second!);
+    expect(view().edit).toBeNull();
+    expect(await store.save(first!, rules)).toBe(true);
+    expect(view().accounts.open.map(({ limit }) => limit)).toEqual([33, 20]);
   });
 });
 

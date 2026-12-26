@@ -6,7 +6,6 @@ let practice: Practice;
 let mandateId: string;
 
 async function deploy(limits: Record<string, unknown> = {}): Promise<string> {
-  await practice.post("/api/demo/owner");
   const deployed = await practice.post("/api/owner/actions", { kind: "deploy", strategyKind: "trend", limits });
   return deployed.body.mandateId;
 }
@@ -19,6 +18,7 @@ const forceOpen = (order: Record<string, unknown> = {}) =>
 beforeEach(async () => {
   practice = await startPractice();
   await practice.pass(1);
+  await practice.post("/api/demo/owner");
   mandateId = await deploy();
   await act("deposit", { amount: "400000000" });
   await act("set-mode", { to: "Normal" });
@@ -97,7 +97,7 @@ describe("paper force-open", () => {
 
 it("blocks a practice agent's trade once its Mandate has expired, and keeps the agent running", async () => {
   mandateId = await deploy({ expiresAtLedger: 1_002 });
-  await act("deposit", { amount: "200000000" });
+  await act("deposit", { amount: "100000000" });
   await act("set-mode", { to: "Normal" });
   await practice.pass(10);
   await practice.post("/api/agent/start", { mandateId });

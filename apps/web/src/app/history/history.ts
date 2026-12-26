@@ -2,7 +2,7 @@ import { price18ToNumber, tokenAmountToNumber, type DecisionView, type Side, typ
 import { actOf, wasRefused } from "../../practice/acts";
 import { shortUsd, usd, xlmPrice } from "../../stage/money";
 import type { AgentLog } from "../agent-log";
-import { heldBack, ownerActs, refusal } from "./history-words";
+import { closedAt, heldBack, ownerActs, refusal } from "./history-words";
 
 /** From nothing in the market, through every buy, back to nothing. */
 export interface Trade {
@@ -10,6 +10,7 @@ export interface Trade {
   readonly from: number;
   /** Null while it is open. */
   readonly to: number | null;
+  /** Null too when closing the account ended the trade, because no decision holds that price. */
   readonly amount: number;
   readonly entry: number;
   readonly exit: number | null;
@@ -44,7 +45,8 @@ export interface Day {
   readonly entries: readonly Entry[];
   readonly trades: readonly Trade[];
   readonly refused: readonly Ask[];
-  readonly made: number;
+  /** Null when a trade ended for a price the log does not hold. */
+  readonly made: number | null;
   /** Looks that led to nothing, with a trade open and without. */
   readonly idle: { readonly holding: number; readonly flat: number };
   readonly lendingMoves: number;
@@ -56,7 +58,8 @@ function madeOn(side: Side, amount: number, entry: number, exit: number): number
   return (amount * (side === "long" ? exit - entry : entry - exit)) / entry;
 }
 
-export function tradesOf(acts: readonly DecisionView[]): readonly Trade[] {
+/** `end` is when the account closed, which sells whatever is still open. */
+export function tradesOf(acts: readonly DecisionView[], end: number | null = null): readonly Trade[] {
   const open = new Map<Side, Trade>();
   const trades: Trade[] = [];
   for (const decision of acts) {
@@ -89,7 +92,8 @@ export function tradesOf(acts: readonly DecisionView[]): readonly Trade[] {
       });
     }
   }
-  return [...trades, ...open.values()].sort((a, b) => a.from - b.from);
+  const left = [...open.values()].map((trade) => ({ ...trade, to: end }));
+  return [...trades, ...left].sort((a, b) => a.from - b.from);
 }
 
 export const madeWords = (made: number): string => {
@@ -105,12 +109,22 @@ function tradeEntry(trade: Trade): Entry {
       ? `Bought ${shortUsd(amount)} of XLM at ${xlmPrice(entry)}`
       : `Bet ${shortUsd(amount)} on XLM falling, at ${xlmPrice(entry)}`;
   const common = { id: decisions[0]!.id, kind: "trade", decisions, trade } as const;
-  if (to === null || exit === null) return { ...common, at: from, title: `${bought}.`, detail: last?.why ?? "" };
+  if (to === null) return { ...common, at: from, title: `${bought}.`, detail: last?.why ?? "" };
+  const ended = side === "long" ? "sold" : "closed";
+  if (exit === null) {
+    return {
+      ...common,
+      at: to,
+      since: from,
+      title: `${bought}, ${ended} when the account closed.`,
+      detail: "What it brought in is part of what came back to you.",
+    };
+  }
   return {
     ...common,
     at: to,
     since: from,
-    title: `${bought}, ${side === "long" ? "sold" : "closed"} at ${xlmPrice(exit)}.`,
+    title: `${bought}, ${ended} at ${xlmPrice(exit)}.`,
     detail: `${madeWords(made ?? 0)} ${last?.why ?? ""}`,
   };
 }
@@ -143,14 +157,14 @@ function mergeRepeats(entries: readonly Entry[]): readonly Entry[] {
 
 /** Everything one agent did, newest day first and newest entry first. */
 export function historyOf(log: AgentLog, txs: readonly TxRecord[], now: number): readonly Day[] {
-  const trades = tradesOf(log.acts);
+  const trades = tradesOf(log.acts, closedAt(txs));
   const inTrade = new Set(trades.flatMap(({ decisions }) => decisions.map(({ id }) => id)));
   const others = log.acts.filter((act) => !inTrade.has(act.id) && !isLendingMove(act));
   const entries = mergeRepeats(
     [
-      ...ownerActs(txs),
       ...trades.map(tradeEntry),
       ...others.flatMap((act) => otherEntry(act) ?? []),
+      ...ownerActs(txs),
     ].sort((a, b) => a.at - b.at),
   );
 
@@ -180,7 +194,9 @@ export function historyOf(log: AgentLog, txs: readonly TxRecord[], now: number):
         refused: acts
           .filter((act) => act.intentKind === "open" && wasRefused(act) && refusal(act) !== null)
           .map(({ at, asked }) => ({ at, amount: asked === undefined ? 0 : tokenAmountToNumber(asked) })),
-        made: dayTrades.reduce((sum, { to, made }) => (to !== null && dayKey(to) === key ? sum + (made ?? 0) : sum), 0),
+        made: dayTrades
+          .filter(({ to }) => to !== null && dayKey(to) === key)
+          .reduce<number | null>((sum, { made }) => (sum === null || made === null ? null : sum + made), 0),
         idle: { holding: times(true), flat: times(false) },
         lendingMoves: acts.filter(isLendingMove).length,
       };

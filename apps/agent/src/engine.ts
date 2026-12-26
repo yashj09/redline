@@ -133,10 +133,12 @@ import {
 import {
   appendMandateExplanation,
   appendMandateTx,
+  demoOwnerPath,
   listStoredMandateConfigs,
   loadKeypairFile,
   readMandateExplanations,
   readMandateTxs,
+  saveDemoOwner,
   saveKeypairFile,
   saveMandateConfig,
 } from "./store.js";
@@ -515,11 +517,8 @@ export class AgentEngine {
       this.agentAddress = this.agentSigner.address;
     }
 
-    // Restore previously generated demo owner if present on disk.
-    const demoOwnerPath = resolve(this.repoRoot, ".local/demo-owner.json");
-    const demoKp = loadKeypairFile(demoOwnerPath);
-    if (demoKp) {
-      const signer = keypairSigner(demoKp);
+    const signer = this.savedDemoOwner();
+    if (signer) {
       try {
         await stellar.server.getAccount(signer.address);
         this.demoOwnerSigner = signer;
@@ -1042,11 +1041,36 @@ export class AgentEngine {
     return this.owner;
   }
 
+  private savedDemoOwner(): Signer | null {
+    const kp = loadKeypairFile(demoOwnerPath(this.repoRoot));
+    return kp && keypairSigner(kp);
+  }
+
+  /** Whether only this address can still get something out of a Mandate. An unwound Mandate may hold a Loan. */
+  private ownsOpenMandate(address: AccountId): boolean {
+    return [...this.mandates.values()].some(
+      ({ mandate, loan }) => mandate.owner === address && (mandate.lifecycle !== "Unwound" || loan !== null),
+    );
+  }
+
+  /** Makes a demo wallet and connects it. One that owns an open Mandate is connected again and never replaced. */
   async createDemoOwner(): Promise<{
     owner: { address: AccountId; kind: OwnerSignerKind };
     usdcBalance: TokenAmount;
     txs: TxRecord[];
   }> {
+    const last = this.demoOwnerSigner ?? (this.runMode === "live" ? this.savedDemoOwner() : null);
+    if (last && this.ownsOpenMandate(last.address)) {
+      if (this.owner?.kind === "demo") {
+        throw new StrategyConflict("This demo wallet owns an Agent that is still open. Take its money out first.");
+      }
+      this.demoOwnerSigner = last;
+      this.owner = { address: last.address, kind: "demo" };
+      await this.refreshLiveState();
+      this.emitState();
+      return { owner: this.owner, usdcBalance: this.paperBalance(), txs: [] };
+    }
+
     const kp = Keypair.random();
     const signer = keypairSigner(kp);
 
@@ -1069,8 +1093,7 @@ export class AgentEngine {
       collateralXlm: parseTokenAmount(5_000n * STROOPS),
     });
 
-    const demoPath = resolve(this.repoRoot, ".local/demo-owner.json");
-    saveKeypairFile(demoPath, kp);
+    saveDemoOwner(this.repoRoot, kp);
 
     this.demoOwnerSigner = signer;
     this.owner = { address: signer.address, kind: "demo" };
@@ -1672,6 +1695,7 @@ export class AgentEngine {
         const limits = this.changedLimits(entry, action.changes);
         entry.simAdapter!.acceptLimits(limits);
         this.onLimitsChanged(entry, limits);
+        this.syncPaper(entry, entry.simAdapter!);
         const tx = this.recordPaperTx(action.mandateId, "owner set_limits()");
         this.emitState();
         return { status: "submitted", tx, mandateId: action.mandateId };
@@ -2093,7 +2117,7 @@ export class AgentEngine {
   }
 
   setScenario(name: string | null): FeedView | null {
-    if (name === "crash" && this.runMode === "paper") {
+    if (name === "crash") {
       // Past its 30 s lock, the Strategy sells out of a steady fall before the loss limit trips.
       this.priceSource.setScenario("flash-crash", "latest");
     } else {
@@ -2138,12 +2162,6 @@ export class AgentEngine {
     return mandateId;
   }
 
-  async killDemoAgent(): Promise<void> {
-    if (!this.demoMandateId) throw new StrategyConflict("Start the demo first");
-    this.setHeartbeatSending(false, this.demoMandateId);
-    await this.stopAgent(this.demoMandateId);
-  }
-
   private handleDecision(entry: ManagedMandate, decision: Decision): void {
     if (entry.simAdapter) {
       this.syncPaper(entry, entry.simAdapter);
@@ -2168,18 +2186,8 @@ export class AgentEngine {
     }
   }
 
+  /** Heartbeats have a log of their own. Among the transactions, they would push out what the Owner did within the hour. */
   private handleHeartbeatRecord(hb: HeartbeatRecord): void {
-    if (hb.txHash) {
-      this.recordTx({
-        at: hb.at,
-        mandateId: hb.mandate,
-        label: "heartbeat",
-        hash: hb.txHash,
-        status: hb.status === "SUCCESS" ? "SUCCESS" : "FAILED",
-        ...(hb.error ? { error: hb.error } : {}),
-        explorerUrl: txExplorerUrl(hb.txHash),
-      });
-    }
     const entry = this.mandates.get(hb.mandate);
     if (entry && hb.status === "SUCCESS" && hb.ledger !== undefined) {
       entry.mandate = {
@@ -2272,7 +2280,7 @@ export class AgentEngine {
       runMode: this.runMode,
       observation,
       intent,
-      rationale: "operator triggered unchecked force-open (bypassing off-chain verdict)",
+      rationale: "sent past the Agent's own checks on request",
       verdict,
       outcome,
     };

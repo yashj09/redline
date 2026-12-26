@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { draftMandateApi } from "@/lib/api";
@@ -44,20 +44,22 @@ export function WordsSheet() {
           <SheetTitle>Say what you want.</SheetTitle>
           <SheetDescription>AI fills in the setup from your words. You read every rule before anything starts.</SheetDescription>
         </SheetHeader>
-        <Field data-invalid={error !== null}>
-          <FieldLabel htmlFor="words">Your rules, in your words</FieldLabel>
-          <Textarea
-            id="words"
-            rows={4}
-            maxLength={2000}
-            value={prompt}
-            disabled={writing}
-            aria-invalid={error !== null}
-            placeholder="Put in 30 dollars, never more than 15 in the market, and stop if it loses 1."
-            onChange={(event) => setPrompt(event.target.value)}
-          />
-          {error ? <FieldError>{error}</FieldError> : ai && <FieldDescription>{`Written by ${ai.provider} ${ai.model}.`}</FieldDescription>}
-        </Field>
+        <FieldGroup>
+          <Field data-invalid={error !== null}>
+            <FieldLabel htmlFor="words">Your rules, in your words</FieldLabel>
+            <Textarea
+              id="words"
+              rows={4}
+              maxLength={2000}
+              value={prompt}
+              disabled={writing}
+              aria-invalid={error !== null}
+              placeholder="Put in 30 dollars, never more than 15 in the market, and stop if it loses 1."
+              onChange={(event) => setPrompt(event.target.value)}
+            />
+            {error ? <FieldError>{error}</FieldError> : ai && <FieldDescription>{`Written by ${ai.provider} ${ai.model}.`}</FieldDescription>}
+          </Field>
+        </FieldGroup>
         {draft && answer && (
           <Alert>
             <AlertTitle>

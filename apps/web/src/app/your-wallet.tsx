@@ -8,7 +8,9 @@ import { useOwner } from "./context";
 export function YourWallet() {
   const { store, view, wallet } = useOwner();
   const owner = view.state?.owner;
-  const { busy } = view;
+  const { busy, accounts } = view;
+  // A new demo wallet replaces the only one that can take the money out of these.
+  const needed = owner?.kind === "demo" && accounts.open.length + accounts.owing.length > 0;
   return (
     <section className="flex flex-col gap-1">
       <h3 className="font-[680]">
@@ -20,10 +22,12 @@ export function YourWallet() {
           {busy === "connect-wallet" && <Spinner data-icon="inline-start" />}
           {owner?.kind === "wallet" ? "Connect another wallet" : "Connect your own wallet"}
         </Button>
-        <Button variant="link" size="inline" disabled={busy !== null} onClick={() => void store.connectDemo()}>
-          {busy === "connect-demo" && <Spinner data-icon="inline-start" />}
-          {owner?.kind === "demo" ? "Make a new demo wallet" : "Use a demo wallet"}
-        </Button>
+        {!needed && (
+          <Button variant="link" size="inline" disabled={busy !== null} onClick={() => void store.connectDemo()}>
+            {busy === "connect-demo" && <Spinner data-icon="inline-start" />}
+            {owner?.kind === "demo" ? "Make a new demo wallet" : "Use a demo wallet"}
+          </Button>
+        )}
       </p>
     </section>
   );

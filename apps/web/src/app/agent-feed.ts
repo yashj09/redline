@@ -12,6 +12,7 @@ import {
   type StrategyOption,
 } from "@/lib/wire";
 import { accountsOf, type Accounts } from "./account";
+import { keepAgent, lastAgent } from "./last-agent";
 import { append, EMPTY_LOG, explained, logOf, stoppedItself, type AgentLog } from "./agent-log";
 
 const HISTORY_LIMIT = 500;
@@ -30,7 +31,7 @@ export const EMPTY_FEED: Feed = {
   state: null,
   meta: null,
   options: [],
-  accounts: { open: [], shown: [], current: null },
+  accounts: { open: [], shown: [], current: null, owing: [] },
   log: EMPTY_LOG,
   connected: true,
 };
@@ -38,7 +39,7 @@ export const EMPTY_FEED: Feed = {
 /** Keeps the Agent's state and decisions current from its event stream. */
 export class AgentFeed {
   private feed = EMPTY_FEED;
-  private chosen: ContractId | null = null;
+  private chosen = lastAgent();
   private metaKey = "";
   private readonly logs = new Map<ContractId, AgentLog>();
   /** Decisions that arrive while an agent's older ones are still loading. */
@@ -65,6 +66,7 @@ export class AgentFeed {
     this.hear(await fetchConsoleState());
   }
 
+  /** Null picks one again: the agent that works with the most money. */
   choose(id: ContractId | null): void {
     this.chosen = id;
     this.derive();
@@ -128,6 +130,11 @@ export class AgentFeed {
         mandateId === id && status === "SUCCESS" && label.endsWith("owner set_mode(Stopped)"))?.at ?? 0;
       return stoppedItself(this.logs.get(id) ?? EMPTY_LOG, stoppedAt);
     });
+    // Whichever agent the page shows stays the one it acts on, even when another becomes worth more.
+    if (accounts.current) {
+      this.chosen = accounts.current.id;
+      keepAgent(this.chosen);
+    }
     this.set({ accounts, log: (accounts.current && this.logs.get(accounts.current.id)) ?? EMPTY_LOG });
   }
 

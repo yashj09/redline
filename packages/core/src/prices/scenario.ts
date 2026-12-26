@@ -20,6 +20,25 @@ function lerp(start: number, end: number, t: number): number {
   return start + (end - start) * clamped;
 }
 
+/** Price multiples at these seconds, with straight lines between them. */
+type Path = readonly (readonly [second: number, multiple: number])[];
+
+function along(path: Path, second: number): number {
+  const next = path.findIndex(([at]) => at > second);
+  if (next <= 0) return path.at(next === 0 ? 0 : -1)![1];
+  const [from, low] = path[next - 1]!;
+  const [to, high] = path[next]!;
+  return lerp(low, high, (second - from) / (to - from));
+}
+
+/**
+ * Twelve minutes with two climbs, two quiet spells and two falls, ending where it began. Trend, breakout and basis all
+ * trade on it, win and lose, and come out about level.
+ */
+const PRACTICE_MARKET: Path = [
+  [0, 1], [10, 1.01], [420, 1.018], [435, 1.009], [445, 1.008], [470, 1.019], [680, 1.022], [705, 1.002], [720, 1],
+];
+
 export const SCENARIOS: Readonly<Record<string, ScenarioDefinition>> = {
   crash: {
     name: "crash",
@@ -38,6 +57,11 @@ export const SCENARIOS: Readonly<Record<string, ScenarioDefinition>> = {
       if (elapsedSec <= 35) return lerp(0.94, 0.91, elapsedSec / 35);
       return lerp(0.91, 0.85, (elapsedSec - 35) / 25);
     },
+  },
+  practice: {
+    name: "practice",
+    description: "A 12-minute market with climbs, quiet spells and falls of up to 2%, on repeat",
+    multiplierAt: (elapsedSec) => along(PRACTICE_MARKET, Math.max(0, elapsedSec) % PRACTICE_MARKET.at(-1)![0]),
   },
   lift: {
     name: "lift",

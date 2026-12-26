@@ -18,12 +18,12 @@ import {
 import { tokenAmountToNumber, type ContractId, type StrategyRow, type TxRecord } from "@/lib/wire";
 import type { Account } from "./account";
 import { AgentFeed, EMPTY_FEED, type Feed } from "./agent-feed";
-import { plainError } from "./errors";
-import { cents, changesBetween, limitsOf, NEW_DRAFT, rulesOf, toTokens, type Draft, type Rules } from "./rules";
+import { MoneyStillInside, plainError } from "./errors";
+import { cents, changesBetween, ledgersIn, limitsOf, NEW_DRAFT, rulesOf, toTokens, type Draft, type Rules } from "./rules";
 import { newRun, nextStep, type SetupRun, type SetupStep } from "./setup-run";
+import { cashIn, offer } from "./taking";
 
 const LOCK_POLL_MS = 1_000;
-const RENEWED_LEDGERS = NEW_DRAFT.days * 17_280;
 
 /** Money that has left an account. */
 export interface Payout {
@@ -32,8 +32,19 @@ export interface Payout {
   readonly by: "owner" | "passer-by";
   readonly fee: number;
   readonly sold: boolean;
+  /** Dollars that stay with the agent. */
   readonly left: number;
+  /** The account is closed for good. */
+  readonly closed: boolean;
+  /** What closing did to the account's loan. Null when it had none. */
+  readonly loan: "repaid" | "open" | null;
   readonly tx: TxRecord;
+}
+
+/** Rules being changed, and the agent they belong to. */
+export interface Edit {
+  readonly id: ContractId;
+  readonly rules: Rules;
 }
 
 export type Task =
@@ -52,8 +63,8 @@ export interface OwnerView extends Feed {
   /** Stays on screen until the owner acts again. */
   readonly failure: { readonly task: Task; readonly text: string } | null;
   readonly draft: Draft;
-  /** Rules being changed on the current agent. Null until the owner touches one. */
-  readonly edit: Rules | null;
+  /** Null until the owner touches a rule. */
+  readonly edit: Edit | null;
   readonly setup: SetupRun | null;
   readonly payout: Payout | null;
   readonly loanTx: TxRecord | null;
@@ -93,12 +104,12 @@ export class OwnerStore {
   };
 
   choose = (id: ContractId | null): void => {
-    this.set({ edit: null, failure: null });
+    this.set({ edit: null, failure: null, loanTx: null });
     this.feed.choose(id);
   };
 
   setDraft = (change: Partial<Draft>): void => this.set({ draft: { ...this.view.draft, ...change }, failure: null });
-  setEdit = (edit: Rules | null): void => this.set({ edit, failure: null });
+  setEdit = (edit: Edit | null): void => this.set({ edit, failure: null });
 
   connectDemo = () => this.run("connect-demo", createDemoOwner);
 
@@ -144,21 +155,24 @@ export class OwnerStore {
   stop = () => this.run("stop", () => this.asOwner({ kind: "set-mode", mandateId: this.current.id, to: "Stopped" }));
 
   /** Whatever stopped it, puts it back to work under the same rules. */
-  again = () => this.run("again", () => this.backToWork());
+  again = () => this.run("again", () => this.backToWork(this.current.id));
 
-  save = (rules: Rules) =>
+  save = (mandateId: ContractId, rules: Rules) =>
     this.run("save", async () => {
-      const { current } = this;
-      const { id: mandateId, row } = current;
-      const changes = changesBetween(rulesOf(current), rules, current.worth);
-      if (Object.keys(changes).length > 0) await this.asOwner({ kind: "set-limits", mandateId, changes });
-      if (rules.strategy !== row.strategyKind) {
-        await stopAgentApi(mandateId);
-        await setStrategyApi(mandateId, rules.strategy);
-        if (row.agentRunning) await startAgentApi(mandateId);
-      }
       await this.feed.refresh();
-      if (current.needsYou || current.status === "stopped") await this.backToWork();
+      const account = this.accountOf(mandateId);
+      const { row, status, needsYou, worth } = account;
+      const newStrategy = rules.strategy !== row.strategyKind;
+      if (newStrategy && row.usage.inMarket > 0n) throw new Error("Changing strategy requires no open positions");
+      const changes = {
+        ...changesBetween(rulesOf(account), rules, worth),
+        // The contract takes no change to rules that have ended, unless it also says when the new ones end.
+        ...(status === "expired" ? { expiresInLedgers: ledgersIn(rules.days) } : {}),
+      };
+      if (Object.keys(changes).length > 0) await this.asOwner({ kind: "set-limits", mandateId, changes });
+      if (newStrategy) await this.changeStrategy(row, rules.strategy);
+      await this.feed.refresh();
+      if (needsYou || status === "stopped") await this.backToWork(mandateId);
       this.set({ edit: null });
     });
 
@@ -168,22 +182,24 @@ export class OwnerStore {
 
   take = (amount: number) =>
     this.run("take", async () => {
-      const { id, worth } = this.current;
+      const { current } = this;
+      const { id } = current;
       const tx = await this.asOwner({ kind: "withdraw", mandateId: id, amount: toTokens(amount).toString() });
-      this.set({ payout: { id, amount, by: "owner", fee: 0, sold: false, left: cents(worth - amount), tx } });
+      const left = cents(cashIn(current) - amount);
+      this.set({ payout: { id, amount, by: "owner", fee: 0, sold: false, left, closed: false, loan: null, tx } });
     });
 
   /** Closes the account. A fresh trade cannot be sold for 30 seconds, so this waits for it and then finishes. */
   takeAll = () =>
     this.run("take", async () => {
-      const { id, worth, inMarket } = this.current;
-      this.feed.choose(id);
+      const { current } = this;
+      const { id, inMarket } = current;
       const before = await this.walletBalance();
       this.set({ waiting: inMarket > 0 ? "Selling the trade" : "Closing the account" });
       const tx = await this.closeAccount(id);
       const after = await this.walletBalance();
-      const amount = before !== null && after !== null ? cents(after - before) : worth;
-      this.set({ payout: { id, amount, by: "owner", fee: 0, sold: inMarket > 0, left: 0, tx } });
+      const amount = before !== null && after !== null ? cents(after - before) : offer(current, "all").amount;
+      this.set({ payout: { id, amount, by: "owner", fee: 0, sold: inMarket > 0, ...(await this.closed(current)), tx } });
     });
 
   crash = () => this.run("crash", () => setScenarioApi("crash"));
@@ -203,12 +219,12 @@ export class OwnerStore {
 
   closeAsPasserBy = () =>
     this.run("passer-by", async () => {
-      const { id, inMarket } = this.current;
+      const { current } = this;
+      const { id, inMarket } = current;
       const { returnedToOwner, bountyPaid, tx } = await unwindAsStrangerApi(id);
-      this.feed.choose(id);
       const amount = cents(tokenAmountToNumber(returnedToOwner));
       const fee = cents(tokenAmountToNumber(bountyPaid));
-      this.set({ payout: { id, amount, by: "passer-by", fee, sold: inMarket > 0, left: 0, tx } });
+      this.set({ payout: { id, amount, by: "passer-by", fee, sold: inMarket > 0, ...(await this.closed(current)), tx } });
     });
 
   explainDecision = (decisionId: string) =>
@@ -244,6 +260,13 @@ export class OwnerStore {
     return current;
   }
 
+  private accountOf(id: ContractId): Account {
+    const { current, open } = this.view.accounts;
+    const account = current?.id === id ? current : open.find((candidate) => candidate.id === id);
+    if (!account) throw new Error("This agent is gone");
+    return account;
+  }
+
   private ownerAddress(): string {
     const address = this.view.state?.owner?.address;
     if (!address) throw new Error("No owner connected");
@@ -272,10 +295,20 @@ export class OwnerStore {
     }
   }
 
-  private async backToWork(): Promise<void> {
-    const { id: mandateId, status, row } = this.current;
+  /** The Agent only takes a new strategy while it is stopped. It goes on after that, whichever one it ended up with. */
+  private async changeStrategy({ mandateId, agentRunning }: StrategyRow, strategy: string): Promise<void> {
+    await stopAgentApi(mandateId);
+    try {
+      await setStrategyApi(mandateId, strategy);
+    } finally {
+      if (agentRunning) await startAgentApi(mandateId);
+    }
+  }
+
+  private async backToWork(mandateId: ContractId): Promise<void> {
+    const { status, row } = this.accountOf(mandateId);
     if (status === "expired") {
-      await this.asOwner({ kind: "set-limits", mandateId, changes: { expiresInLedgers: RENEWED_LEDGERS } });
+      await this.asOwner({ kind: "set-limits", mandateId, changes: { expiresInLedgers: ledgersIn(NEW_DRAFT.days) } });
     }
     if (row.mode !== "Normal") await this.asOwner({ kind: "set-mode", mandateId, to: "Normal" });
     if (!row.heartbeat.sending) await setHeartbeatApi(true, mandateId);
@@ -295,10 +328,20 @@ export class OwnerStore {
         if (tx.status !== "SUCCESS") throw new Error(tx.error ?? "The account was not closed");
         return tx;
       } catch (error) {
-        if (!/#721\b/.test(String(error))) throw error;
+        if (!/#721\b/.test(String(error))) {
+          await this.feed.refresh().catch(() => undefined);
+          throw this.rowOf(id).lifecycle === "Killed" ? new MoneyStillInside(error) : error;
+        }
         await this.untilUnlocked(id);
       }
     }
+  }
+
+  /** The contract closes an account even when its cash could not repay the loan. */
+  private async closed({ id, row }: Account): Promise<Pick<Payout, "left" | "closed" | "loan">> {
+    await this.feed.refresh().catch(() => undefined);
+    const stillOwes = this.rowOf(id).lending.loan !== null;
+    return { left: 0, closed: true, loan: row.lending.loan === null ? null : stillOwes ? "open" : "repaid" };
   }
 
   private async untilUnlocked(id: ContractId): Promise<void> {

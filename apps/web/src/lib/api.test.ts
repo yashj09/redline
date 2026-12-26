@@ -45,7 +45,7 @@ it("stops a locked trade from growing, and finishes when called again after the 
 
 it("needs neither the Agent nor a lapsed Heartbeat", async () => {
   await practice.pass(60);
-  await practice.post("/api/demo/kill-agent");
+  await practice.post("/api/agent/stop", { mandateId: practice.row().mandateId });
   expect(practice.row()).toMatchObject({ agentRunning: false, unwindable: null, position: { side: "long" } });
   expect(await returnAll()).toMatchObject({ status: "SUCCESS" });
   expect(practice.row()).toMatchObject({ lifecycle: "Unwound", position: null });

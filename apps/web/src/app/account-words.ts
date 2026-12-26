@@ -17,7 +17,10 @@ export const isEmpty = ({ status, worth }: Account): boolean => status === "stop
 
 /** Home's headline, a sentence to a line. */
 export function homeTitle({ current, open }: Accounts): readonly string[] {
-  if (!current || current.status === "closed") return ["Your agent is closed."];
+  if (!current) return ["Your agent is closed."];
+  if (current.status === "closed") {
+    return ["Your agent is closed.", ...(current.row.lending.loan ? ["Its loan is still open."] : [])];
+  }
   const worth = `You have ${usd(total(open, (account) => account.worth))}.`;
   if (open.length > 1) {
     const waiting = open.filter((account) => account.needsYou).length;

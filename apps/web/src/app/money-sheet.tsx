@@ -74,7 +74,7 @@ function Levers({ account, onDone }: { readonly account: Account; readonly onDon
       <Choice
         disabled={busy || !working || inMarket === 0}
         running={view.busy === "crash"}
-        note={inMarket === 0 ? "It needs a trade open first." : live ? "XLM falls 15% in a minute." : "XLM falls 6% at once, then on to 15%."}
+        note={inMarket === 0 ? "It needs a trade open first." : "XLM falls 6% at once, then on to 15%."}
         onClick={() => void act(store.crash, "home")}
       >
         Crash the price

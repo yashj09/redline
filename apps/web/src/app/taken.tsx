@@ -22,7 +22,7 @@ export function Taken() {
 /** The money, in the owner's hands. The number is what really arrived. */
 function TakenScreen({ payout }: { readonly payout: Payout }) {
   const { store, view, live } = useOwner();
-  const { amount, by, fee, sold, left, tx } = payout;
+  const { amount, by, fee, sold, left, closed, loan, tx } = payout;
   const { accounts, state } = view;
   const wallet = state?.owner ? shortAddress(state.owner.address) : "yours";
   const field = useRef<HTMLDivElement>(null);
@@ -51,9 +51,11 @@ function TakenScreen({ payout }: { readonly payout: Payout }) {
             {by === "passer-by" && `A passer-by closed it, and got the ${usd(fee)} thank-you fee. `}
             {sold && "It sold the open trade first. "}
             <b className="font-[680]">
-              {left > 0 ? `${usd(left)} stays with the agent.` : "The account is closed and the agent has stopped."}
+              {closed ? "The account is closed and the agent has stopped." : `${usd(left)} stays with the agent.`}
             </b>{" "}
-            {left > 0 && "It carries on under the same line."}
+            {!closed && "It carries on under the same line."}
+            {loan === "repaid" && "The loan is repaid, and the XLM behind it is in your wallet too."}
+            {loan === "open" && "Its loan is still open. The XLM behind it comes back once you repay that."}
           </p>
           <p className="text-note text-muted-foreground">
             <TxLink tx={tx} />
@@ -61,17 +63,24 @@ function TakenScreen({ payout }: { readonly payout: Payout }) {
         </>
       }
       actions={
-        <>
-          <GoButton
-            onClick={() => {
-              if (left === 0) store.choose(null);
-              go("home");
-            }}
-          >
-            Done
-          </GoButton>
-          {left === 0 && <RouteLink to="history">See what it did</RouteLink>}
-        </>
+        loan === "open" ? (
+          <>
+            <GoButton onClick={() => go("loan")}>See the loan</GoButton>
+            <RouteLink to="home">Not now</RouteLink>
+          </>
+        ) : (
+          <>
+            <GoButton
+              onClick={() => {
+                if (closed) store.choose(null);
+                go("home");
+              }}
+            >
+              Done
+            </GoButton>
+            {closed && <RouteLink to="history">See what it did</RouteLink>}
+          </>
+        )
       }
     />
   );

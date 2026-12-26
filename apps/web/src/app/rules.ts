@@ -5,6 +5,7 @@ import { GUARD } from "./strategy-words";
 
 const LEDGER_SECONDS = 5;
 const LEDGERS_PER_DAY = 17_280;
+export const ledgersIn = (days: number): number => Math.round(days * LEDGERS_PER_DAY);
 const BPS = 10_000;
 
 /** A strategy opens trades of this size, or of the limit when that is smaller. */
@@ -73,7 +74,7 @@ export function limitsOf(draft: Draft, live: boolean): LimitsPayload {
     maxOrderNotional: line,
     maxPositionNotional: line,
     maxLeverageBps: Math.round(draft.leverage * BPS),
-    expiresInLedgers: Math.round(draft.days * LEDGERS_PER_DAY),
+    expiresInLedgers: ledgersIn(draft.days),
     heartbeatLedgers: Math.round(draft.silence / LEDGER_SECONDS),
     unwindBounty: toTokens(draft.fee).toString(),
     maxDailyLoss: toTokens(draft.brake).toString(),
@@ -92,11 +93,12 @@ export function changesBetween(before: Rules, after: Rules, worth: number): Limi
     ...(after.brake !== before.brake
       ? { maxDailyLoss: toTokens(after.brake).toString(), maxDrawdownBps: drawdownFor(after.brake, worth) }
       : {}),
-    ...(after.days !== before.days ? { expiresInLedgers: Math.round(after.days * LEDGERS_PER_DAY) } : {}),
+    ...(after.days !== before.days ? { expiresInLedgers: ledgersIn(after.days) } : {}),
   };
 }
 
-export function rulesOf({ row, limit, brakeSetAt, daysLeft, fee }: Account): Rules {
+/** What the agent works under. One whose time is up has no days left, so this holds what it gets when it goes on. */
+export function rulesOf({ row, status, limit, brakeSetAt, daysLeft, fee }: Account): Rules {
   return {
     limit,
     strategy: row.strategyKind,
@@ -104,7 +106,7 @@ export function rulesOf({ row, limit, brakeSetAt, daysLeft, fee }: Account): Rul
     leverage: row.limits.maxLeverageBps / BPS,
     silence: row.limits.heartbeatLedgers * LEDGER_SECONDS,
     fee,
-    days: Math.max(1, Math.ceil(daysLeft)),
+    days: status === "expired" ? NEW_DRAFT.days : Math.max(1, Math.ceil(daysLeft)),
     lending: row.lending.enabled,
     refinancing: row.lending.refinancerEnabled,
   };

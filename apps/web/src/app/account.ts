@@ -116,6 +116,8 @@ export interface Accounts {
   /** The ones Home draws. The chosen one is always among them. */
   readonly shown: readonly Account[];
   readonly current: Account | null;
+  /** Closed, but with a loan the owner still has to repay. */
+  readonly owing: readonly Account[];
 }
 
 export function accountsOf(
@@ -128,13 +130,14 @@ export function accountsOf(
   const busiest = [...open].sort(
     (a, b) => Number(b.row.agentRunning) - Number(a.row.agentRunning) || b.worth - a.worth,
   );
+  const owing = all.filter(({ status, row }) => status === "closed" && row.lending.loan !== null);
   const lastClosed = all
     .filter(({ status }) => status === "closed")
     .reduce<Account | null>((last, account) =>
       last && last.row.heartbeat.lastLedger > account.row.heartbeat.lastLedger ? last : account, null);
-  const current = all.find(({ id }) => id === chosen) ?? busiest[0] ?? lastClosed;
+  const current = all.find(({ id }) => id === chosen) ?? busiest[0] ?? owing[0] ?? lastClosed;
 
   const first = busiest.filter(({ id }) => id === current?.id);
   const drawn = [...new Set([...first, ...busiest])].slice(0, MOST_ON_HOME);
-  return { open, shown: open.filter((account) => drawn.includes(account)), current };
+  return { open, shown: open.filter((account) => drawn.includes(account)), current, owing };
 }

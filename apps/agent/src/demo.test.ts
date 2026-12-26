@@ -21,7 +21,11 @@ afterEach(async () => {
 
 const start = (p: Practice) => p.post("/api/demo/start");
 const crash = (p: Practice) => p.post("/api/scenario", { name: "crash" });
-const kill = (p: Practice) => p.post("/api/demo/kill-agent");
+async function kill(p: Practice): Promise<void> {
+  const { mandateId } = p.row();
+  await p.post("/api/agent/heartbeat", { sending: false, mandateId });
+  await p.post("/api/agent/stop", { mandateId });
+}
 const unwind = (p: Practice) => p.post("/api/unwind/stranger", { mandateId: p.row().mandateId });
 
 /** Real seconds until the row passes, checked every tenth of a second. */
@@ -273,7 +277,6 @@ describe("live mode", () => {
       const live = new AgentEngine({ repoRoot, runMode: "live", aiEnv: {} });
       expect(live.getState().clockSpeed).toBe(1);
       await expect(live.startDemo()).rejects.toThrow("only runs in paper mode");
-      await expect(live.killDemoAgent()).rejects.toThrow("Start the demo first");
     } finally {
       rmSync(repoRoot, { recursive: true, force: true });
     }

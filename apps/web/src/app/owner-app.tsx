@@ -15,6 +15,7 @@ import { go, type Route } from "./route";
 import { Change } from "./setup/change";
 import { Setup } from "./setup/setup";
 import { Taken } from "./taken";
+import { elsewhere } from "./where";
 import { Withdraw } from "./withdraw";
 
 let store: OwnerStore | null = null;
@@ -64,43 +65,33 @@ function Header({ route }: { readonly route: Route }) {
   );
 }
 
-const NEEDS_AGENT: ReadonlySet<Route> = new Set([
-  "home", "change", "change/how", "change/review", "add", "history", "attention", "withdraw", "loan",
-]);
-/** These do nothing for an agent whose account is closed. */
-const NEEDS_OPEN: ReadonlySet<Route> = new Set(["change", "change/how", "change/review", "add", "attention", "loan"]);
-
 function Screen({ route, arriving }: OwnerAppProps) {
   const { view, live } = useOwner();
   const { current } = view.accounts;
-  const closed = current?.status === "closed";
-  const missing = NEEDS_AGENT.has(route) && !current;
   const closing = view.busy === "take" || view.payout?.id === current?.id;
-  const away =
-    (closed && (NEEDS_OPEN.has(route) || (route === "withdraw" && !closing))) || (route === "loan" && !live);
-  const waiting = missing && arriving();
+  const instead = elsewhere(route, { current, live, closing });
+  const waiting = instead === "setup" && arriving();
 
   useEffect(() => {
-    if (missing && !waiting) go("setup", { replace: true });
-    else if (away) go("home", { replace: true });
-  }, [missing, waiting, away]);
+    if (instead && !waiting) go(instead, { replace: true });
+  }, [instead, waiting]);
 
-  if (missing || away) return <Loading />;
+  if (instead) return <Loading />;
   if (route.startsWith("setup")) return <Setup route={route} />;
   if (route.startsWith("change")) return <Change key={current!.id} route={route} />;
   switch (route) {
     case "add":
-      return <AddMoney />;
+      return <AddMoney key={current!.id} />;
     case "history":
       return <History key={current!.id} />;
     case "attention":
       return <Attention />;
     case "withdraw":
-      return <Withdraw />;
+      return <Withdraw key={current!.id} />;
     case "withdraw/done":
       return <Taken />;
     case "loan":
-      return <Loan />;
+      return <Loan key={current!.id} />;
     default:
       return <Home />;
   }
