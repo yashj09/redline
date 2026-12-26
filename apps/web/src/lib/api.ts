@@ -1,3 +1,4 @@
+import { agentFetch } from "@/lib/transport";
 import { signStellarXdr } from "./wallet";
 import {
   parseAdoptPlanResponse,
@@ -25,7 +26,7 @@ import {
 } from "./wire";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await agentFetch(url, {
     headers: { "content-type": "application/json", ...init?.headers },
     ...init,
   });

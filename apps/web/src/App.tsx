@@ -42,6 +42,7 @@ import {
   unwindAsStrangerApi,
   type LimitsPayload,
 } from "@/lib/api";
+import { HOSTED, openAgentEvents } from "@/lib/transport";
 import { connectStellarWallet } from "@/lib/wallet";
 import {
   formatPrice18,
@@ -65,6 +66,12 @@ import {
 } from "@/lib/wire";
 
 const MAX_CHART_POINTS = 120;
+const REPO_URL = "https://github.com/yashj09/redline";
+
+function connectionLabel(connected: boolean): string {
+  if (HOSTED) return connected ? "Agent running" : "Agent starting";
+  return connected ? "SSE live" : "SSE reconnecting";
+}
 
 export function App() {
   const [state, setState] = useState<ConsoleState | null>(null);
@@ -130,7 +137,7 @@ export function App() {
         setErrorBanner(err instanceof Error ? err.message : String(err));
       });
 
-    const es = new EventSource("/api/events");
+    const es = openAgentEvents();
     es.onopen = () => {
       if (active) setSseConnected(true);
     };
@@ -492,7 +499,7 @@ export function App() {
             </Badge>
             <Badge variant={sseConnected ? "outline" : "destructive"}>
               <RadioIcon data-icon="inline-start" />
-              {sseConnected ? "SSE live" : "SSE reconnecting"}
+              {connectionLabel(sseConnected)}
             </Badge>
             {state?.feed && (
               <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
@@ -554,10 +561,25 @@ export function App() {
           <Alert>
             <InfoIcon />
             <AlertTitle>Paper Trading Mode</AlertTitle>
-            <AlertDescription>
-              Using real live XLM/USD prices with simulated Mandates and fills. Run{" "}
-              <code className="font-mono text-xs">pnpm demo:live</code> to trade on Stellar Testnet.
-            </AlertDescription>
+            {HOSTED ? (
+              <AlertDescription>
+                The Agent runs in this browser tab with live XLM/USD prices. Mandates and fills are
+                simulated, and reloading clears them. See the{" "}
+                <a href={`${REPO_URL}#transactions`} target="_blank" rel="noreferrer">
+                  real testnet transactions
+                </a>{" "}
+                or the{" "}
+                <a href={REPO_URL} target="_blank" rel="noreferrer">
+                  source code
+                </a>
+                .
+              </AlertDescription>
+            ) : (
+              <AlertDescription>
+                Using real live XLM/USD prices with simulated Mandates and fills. Run{" "}
+                <code className="font-mono text-xs">pnpm demo:live</code> to trade on Stellar Testnet.
+              </AlertDescription>
+            )}
           </Alert>
         )}
 

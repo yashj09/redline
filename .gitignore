@@ -1,6 +1,8 @@
 node_modules/
 target/
 dist/
+dist-hosted/
+.vercel/
 .env*
 !.env.example
 .stellar/

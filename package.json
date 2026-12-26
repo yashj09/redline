@@ -11,6 +11,7 @@
     "pretypecheck": "pnpm --filter @redline/core build",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
+    "build:hosted": "pnpm --filter @redline/core build && pnpm --filter @redline/web build:hosted",
     "precli": "pnpm --filter @redline/core build",
     "cli": "pnpm --filter @redline/cli start",
     "demo": "tsx scripts/demo.ts --mode paper",
