@@ -19,6 +19,7 @@ const SIDES = [
       ["The money.", "The agent\u2019s trades here are simulated. Nobody gains or loses anything."],
       ["The price.", "It starts from the live XLM price, then follows a script, so the crash happens when you press the button."],
       ["The clock.", "It runs at 10x, so a minute of missed check-ins takes about six seconds."],
+      ["The check-ins.", "Simulated too. Nothing is sent to Stellar to keep this account open."],
     ],
   },
 ] as const;

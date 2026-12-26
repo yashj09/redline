@@ -9,7 +9,7 @@ import { useOwner } from "../context";
 import { Frame, LineLabels } from "../frame";
 import { AmountInput, GoButton } from "../parts";
 import { go } from "../route";
-import { readAmount } from "../rules";
+import { feeProblem, readAmount } from "../rules";
 import { SETUP_STEPS, type SetupRun, type SetupStep } from "../setup-run";
 import { heldBy } from "./held-by";
 
@@ -28,6 +28,7 @@ export function StartScreen({ run }: { readonly run: SetupRun }) {
   const signs = view.state?.owner?.kind === "wallet";
   const [typed, setTyped] = useState(String(draft.deposit));
   const amount = readAmount(typed);
+  const problem = amount === null ? "Type an amount, like 20 or 12.50." : feeProblem(draft.fee, amount);
   const steps = SETUP_STEPS.filter((name) => name !== "deposit" || draft.deposit > 0 || step === name);
 
   const carryOn = async () => {
@@ -82,7 +83,7 @@ export function StartScreen({ run }: { readonly run: SetupRun }) {
                   id="setup-deposit"
                   label="Put in a different amount"
                   value={typed}
-                  error={amount === null ? "Type an amount, like 20 or 12.50." : null}
+                  error={problem}
                   onChange={(text) => {
                     setTyped(text);
                     const next = readAmount(text);
@@ -97,7 +98,7 @@ export function StartScreen({ run }: { readonly run: SetupRun }) {
       actions={
         failure ? (
           <>
-            <GoButton disabled={view.busy !== null || amount === null} onClick={() => void carryOn()}>
+            <GoButton disabled={view.busy !== null || (step === "deposit" && problem !== null)} onClick={() => void carryOn()}>
               Carry on from here
             </GoButton>
             <Button

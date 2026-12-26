@@ -8,8 +8,8 @@ const radioGroupVariants = cva("grid w-full", {
   variants: {
     variant: {
       default: "gap-2",
-      /** Choices as wide as the page, and equally tall. See `RadioGroupLine`. */
-      lines: "auto-rows-fr divide-y",
+      /** Choices as wide as the page, and equally tall where there is room. See `RadioGroupLine`. */
+      lines: "divide-y md:auto-rows-fr",
     },
   },
   defaultVariants: {

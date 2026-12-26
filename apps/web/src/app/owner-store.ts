@@ -20,6 +20,7 @@ import type { Account } from "./account";
 import { AgentFeed, EMPTY_FEED, type Feed } from "./agent-feed";
 import { MoneyStillInside, plainError } from "./errors";
 import { cents, changesBetween, ledgersIn, limitsOf, NEW_DRAFT, rulesOf, toTokens, type Draft, type Rules } from "./rules";
+import { keepDraft, lastDraft } from "./kept";
 import { newRun, nextStep, type SetupRun, type SetupStep } from "./setup-run";
 import { cashIn, offer } from "./taking";
 
@@ -78,7 +79,7 @@ export class OwnerStore {
     busy: null,
     waiting: null,
     failure: null,
-    draft: NEW_DRAFT,
+    draft: lastDraft(),
     edit: null,
     setup: null,
     payout: null,
@@ -108,7 +109,17 @@ export class OwnerStore {
     this.feed.choose(id);
   };
 
-  setDraft = (change: Partial<Draft>): void => this.set({ draft: { ...this.view.draft, ...change }, failure: null });
+  /** Home is for agents that still hold money. A closed one gives way to one that does. */
+  showOpen = (): void => {
+    const { current, open } = this.view.accounts;
+    if (current?.status === "closed" && open.length > 0) this.choose(null);
+  };
+
+  setDraft = (change: Partial<Draft>): void => {
+    const draft = { ...this.view.draft, ...change };
+    keepDraft(draft);
+    this.set({ draft, failure: null });
+  };
   setEdit = (edit: Edit | null): void => this.set({ edit, failure: null });
 
   connectDemo = () => this.run("connect-demo", createDemoOwner);
@@ -139,9 +150,10 @@ export class OwnerStore {
         this.set({ setup: setup && { ...setup, done: [...setup.done, next.step] } });
         await this.feed.refresh();
       }
-      await this.liftPrice();
+      await this.runMarket();
       this.choose(this.view.setup?.mandateId ?? null);
-      this.set({ setup: null, draft: NEW_DRAFT });
+      this.set({ setup: null });
+      this.setDraft(NEW_DRAFT);
     });
 
   /** The deposit is the one thing the owner may still change halfway. */
@@ -313,12 +325,12 @@ export class OwnerStore {
     if (row.mode !== "Normal") await this.asOwner({ kind: "set-mode", mandateId, to: "Normal" });
     if (!row.heartbeat.sending) await setHeartbeatApi(true, mandateId);
     if (!row.agentRunning) await startAgentApi(mandateId);
-    await this.liftPrice();
+    await this.runMarket();
   }
 
-  /** Practice prices are scripted, and most strategies only buy a price that rises. */
-  private async liftPrice(): Promise<void> {
-    if (!this.live) await setScenarioApi("lift");
+  /** Nothing trades on a price that a crash left flat. */
+  private async runMarket(): Promise<void> {
+    if (!this.live) await setScenarioApi("practice");
   }
 
   private async closeAccount(id: ContractId): Promise<TxRecord> {

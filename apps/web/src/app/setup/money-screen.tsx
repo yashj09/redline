@@ -74,7 +74,7 @@ export function MoneyScreen({ title, limit, leverage, worth = 0, amount, onAmoun
               const next = readAmount(text);
               if (next !== null) onAmount(next);
             }}
-            onBlur={() => setTyped(null)}
+            onBlur={() => { if (!problem) setTyped(null); }}
           />
           {!problem && (
             <p>

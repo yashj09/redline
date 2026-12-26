@@ -1,4 +1,5 @@
 import type { LimitChangesPayload, LimitsPayload } from "../lib/api";
+import { shortUsd, usd } from "../stage/money";
 import { parseTokenAmount, tokenAmountToNumber, type DraftResponseView, type TokenAmount } from "../lib/wire";
 import type { Account } from "./account";
 import { GUARD } from "./strategy-words";
@@ -54,9 +55,12 @@ export const cents = (amount: number): number => Math.round(amount * 100) / 100;
 export const toTokens = (dollars: number): TokenAmount =>
   parseTokenAmount(BigInt(Math.round(dollars * 100)) * 100_000n);
 
+/** Takes the separators out of "1,000,000", and leaves "1,5" as it is. */
+const ungrouped = (text: string): string => (/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(text) ? text.replaceAll(",", "") : text);
+
 /** What the owner typed, or null when it is not an amount. */
 export function readAmount(typed: string): number | null {
-  const text = typed.trim().replace(/^\$/, "");
+  const text = ungrouped(typed.trim().replace(/^\$/, ""));
   return /^(\d+\.?\d*|\.\d+)$/.test(text) ? cents(Number(text)) : null;
 }
 
@@ -133,8 +137,14 @@ export function draftFromWords({ strategyKind, deposit, limits }: DraftResponseV
 /** What still stands between this deposit and a trade. Null when nothing does. */
 export function depositProblem(deposit: number | null, wallet: number | null): string | null {
   if (deposit === null) return "Type an amount, like 20 or 12.50.";
-  if (wallet !== null && deposit > wallet) return `Your wallet has $${wallet.toFixed(2)}. Put in that much or less.`;
+  if (wallet !== null && deposit > wallet) return `Your wallet has ${usd(wallet)}. Put in that much or less.`;
   return null;
+}
+
+/** The fee comes out of the account, so one as large as the deposit would leave the owner nothing. */
+export function feeProblem(fee: number, deposit: number): string | null {
+  if (deposit === 0 || fee < deposit) return null;
+  return `The ${usd(fee)} thank-you fee would take everything you put in. Make it less than ${usd(deposit)}.`;
 }
 
 export interface FinerRule {
@@ -158,11 +168,12 @@ export const FINER_RULES: readonly FinerRule[] = [
 ];
 
 export function readFinerRule(rule: FinerRule, typed: string): number | string {
-  const value = Number(typed);
+  const value = Number(ungrouped(typed.trim()));
+  const named = (amount: number) => (rule.before === "$" ? shortUsd(amount) : amount.toLocaleString("en-US"));
   if (typed.trim() === "" || !Number.isFinite(value) || (rule.whole && !Number.isInteger(value))) {
     return rule.whole ? "Type a whole number." : "Type a number.";
   }
-  if (value < rule.min) return `At least ${rule.min}.`;
-  if (value > rule.max) return `At most ${rule.max}.`;
+  if (value < rule.min) return `At least ${named(rule.min)}.`;
+  if (value > rule.max) return `At most ${named(rule.max)}.`;
   return value;
 }

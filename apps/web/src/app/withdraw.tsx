@@ -70,7 +70,7 @@ export function Withdraw() {
               <AmountInput
                 id="amount"
                 label="Drag, or type an amount"
-                value={typed ?? amount.toFixed(2)}
+                value={typed ?? usd(amount).slice(1)}
                 error={problem}
                 disabled={running}
                 onChange={(text) => {

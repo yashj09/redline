@@ -9,6 +9,8 @@ import { heldBy } from "./held-by";
 
 interface ReviewScreenProps {
   readonly rules: Rules;
+  /** What is about to go in. Unknown for an agent that already exists. */
+  readonly deposit?: number;
   readonly made: boolean;
   readonly onRules: (change: Partial<Rules>) => void;
   readonly actions: ReactNode;
@@ -26,9 +28,9 @@ function backing(leverage: number): string {
 }
 
 /** The whole agreement on one page. */
-export function ReviewScreen({ rules, made, onRules, actions, notice }: ReviewScreenProps) {
+export function ReviewScreen({ rules, deposit, made, onRules, actions, notice }: ReviewScreenProps) {
   const { view, live } = useOwner();
-  const { limit, strategy, brake, leverage, silence, days } = rules;
+  const { limit, strategy, brake, leverage, silence, fee, days } = rules;
   const now = view.state?.now ?? Math.floor(Date.now() / 1000);
   const words = wordsFor(strategy, view.options);
 
@@ -59,8 +61,8 @@ export function ReviewScreen({ rules, made, onRules, actions, notice }: ReviewSc
             </li>
           </ul>
           <p>
-            {backing(leverage)} If it goes silent for {silence} seconds, anyone can close it for you. It ends on{" "}
-            {endDate(now, days)}. <FinerRulesSheet rules={rules} live={live} made={made} onSave={onRules} />
+            {backing(leverage)} If it goes silent for {silence} seconds, anyone can close it for you{fee > 0 && `, for a ${usd(fee)} thank-you fee`}. It ends on{" "}
+            {endDate(now, days)}. <FinerRulesSheet rules={rules} deposit={deposit} live={live} made={made} onSave={onRules} />
           </p>
           {notice}
         </>

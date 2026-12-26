@@ -36,7 +36,7 @@ function realAgent(p: Practice): AgentLink {
     },
     async restart(mandateId) {
       await p.post("/api/owner/actions", { kind: "set-mode", mandateId, to: "Normal" });
-      await p.post("/api/scenario", { name: "lift" });
+      await p.post("/api/scenario", { name: "practice" });
     },
     async close(mandateId) {
       const { status, body } = await p.post("/api/unwind/stranger", { mandateId });
@@ -75,8 +75,8 @@ const scene = () => store.getView().scene;
 const pass = (ms: number) => practice.time.advance(ms);
 const phases = () => seen.map((s) => s.phase).filter((phase, i, all) => phase !== all[i - 1]);
 
-async function until(phase: Scene["phase"]): Promise<number> {
-  for (let ms = 0; ms <= 20_000; ms += FRAME_MS) {
+async function until(phase: Scene["phase"], patience = 20_000): Promise<number> {
+  for (let ms = 0; ms <= patience; ms += FRAME_MS) {
     if (scene().phase === phase) return ms;
     await pass(FRAME_MS);
   }
@@ -159,12 +159,27 @@ describe("the practice run on stage", () => {
     expect(store.getStage().payout!.returned).toBeCloseTo(Number(equity) / 1e7 - 0.1, 5);
   });
 
-  it("trades again once the owner restarts it, with the brake measured from there", async () => {
+  it("sells and buys again on its own, and says what it is waiting for in between", async () => {
     await openTrade();
+    await until("waiting", 60_000);
+    expect(scene()).toMatchObject({ money: 0, empty: "Waiting for its next trade", statusWhy: "The price turned around." });
+    expect(scene().status).toMatch(/^Sold \$10 of XLM/);
+    expect(scene().moves[1]).toMatchObject({ action: null, why: "Between trades" });
+    expect(scene().moves[0].action).toBe("break");
+    expect(await until("trading")).toBeLessThanOrEqual(6_000);
     store.act("crash");
     await until("locked");
+  });
+
+  it.each([0, 3_000, 8_000, 30_000])("trades again when the owner restarts it %s ms after it locked, with the brake measured from there", async (wait) => {
+    await openTrade();
+    expect(store.getView().history.restarted).toBe(false);
+    store.act("crash");
+    await until("locked");
+    await pass(wait);
     store.act("restart");
-    await until("trading");
+    expect(await until("trading")).toBeLessThanOrEqual(3_000);
+    expect(store.getView().history.restarted).toBe(true);
     await pass(1_000);
     expect(practice.row().mode).toBe("Normal");
     expect(scene().loss).toBeNull();
@@ -279,7 +294,7 @@ describe("asking the contract", () => {
     expect(answers[1]!.notional).toBe(200_000_000n);
     answers[1]!.reply({ kind: "within-limits", ledger: 8, elapsedMs: 500 });
     await pass(0);
-    expect(scene().answer!.head).toBe("Size is fine. $20.00 is inside your line.");
+    expect(scene().answer!.head).toBe("$20.00 is fine for one trade.");
 
     store.try(20.01);
     expect(answers[2]!.notional).toBe(200_100_000n);

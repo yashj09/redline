@@ -305,6 +305,8 @@ export interface DecisionView {
   readonly intentTo?: Mode;
   /** The size asked for. A `fill` says what a trade really did. */
   readonly asked?: TokenAmount;
+  /** The agent's own money behind the trade it asked for. */
+  readonly behind?: TokenAmount;
   readonly rationale: string;
   readonly explanation?: ExplanationView;
   readonly verdictKind: "allowed" | "blocked";
@@ -873,6 +875,7 @@ export function parseDecisionView(raw: unknown): DecisionView {
     ...(intent.side !== undefined ? { intentSide: parseSide(intent.side) } : {}),
     ...(intent.to !== undefined ? { intentTo: parseMode(intent.to) } : {}),
     ...parseAsked(intent.notional ?? intent.amount),
+    ...(intent.margin !== undefined ? { behind: parseTokenAmount(intent.margin) } : {}),
     rationale: String(obj.rationale ?? ""),
     ...(parseExplanationView(obj.explanation)
       ? { explanation: parseExplanationView(obj.explanation) }

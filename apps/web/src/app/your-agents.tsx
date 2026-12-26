@@ -1,27 +1,27 @@
 import { Button } from "@/components/ui/button";
 import { usd } from "@/stage/money";
-import { accountOf, MOST_ON_HOME } from "./account";
+import { MOST_ON_HOME } from "./account";
+import { nameOf } from "./account-words";
 import { useOwner } from "./context";
 import { RouteLink } from "./parts";
 import { go } from "./route";
-import { wordsFor } from "./strategy-words";
 
 /** Closed agents, and any that do not fit on Home, stay within reach here. */
 export function YourAgents({ onShow }: { readonly onShow: () => void }) {
   const { store, view } = useOwner();
-  const { open, shown, current } = view.accounts;
-  const all = (view.state?.strategies ?? []).map((row) => accountOf(row));
+  const { all, open, shown, current } = view.accounts;
   const hidden = all.filter(({ id, status }) => (status === "closed" || open.length > MOST_ON_HOME) && id !== current?.id && !shown.some((account) => account.id === id));
   return (
     <section className="flex flex-col">
       {hidden.length > 0 && <h3 className="font-[680]">Your other agents</h3>}
       <ul className="text-note">
-        {hidden.map(({ id, status, worth, row }) => {
+        {hidden.map((account) => {
+          const { id, status, worth, row } = account;
           const { loan } = row.lending;
           return (
             <li key={id} className="flex items-baseline justify-between gap-4 border-b py-2.5">
               <span>
-                {wordsFor(row.strategyKind, view.options).name}. {status !== "closed" ? usd(worth) : loan ? "Closed, with a loan still open." : "Closed."}
+                {nameOf(account, view.options)}. {status !== "closed" ? usd(worth) : loan ? "Closed, with a loan still open." : "Closed."}
               </span>
               <Button
                 variant="link"

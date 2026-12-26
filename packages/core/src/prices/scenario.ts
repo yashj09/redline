@@ -63,11 +63,6 @@ export const SCENARIOS: Readonly<Record<string, ScenarioDefinition>> = {
     description: "A 12-minute market with climbs, quiet spells and falls of up to 2%, on repeat",
     multiplierAt: (elapsedSec) => along(PRACTICE_MARKET, Math.max(0, elapsedSec) % PRACTICE_MARKET.at(-1)![0]),
   },
-  lift: {
-    name: "lift",
-    description: "+1% climb over 10 seconds, then flat at 1.01x",
-    multiplierAt: (elapsedSec) => lerp(1.0, 1.01, elapsedSec / 10),
-  },
   rally: {
     name: "rally",
     description: "+3% linear climb over 40 seconds, then flat at 1.03x",

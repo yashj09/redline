@@ -30,6 +30,9 @@
     height: var(--zone);
     padding: 0 var(--gutter) 24px;
   }
+  .frame[data-over="true"] .frame-zone {
+    padding-bottom: 56px;
+  }
   .frame-above {
     position: absolute;
     inset: 0;
@@ -313,6 +316,9 @@
       justify-content: flex-end;
       gap: 9px;
       padding-bottom: 15px;
+    }
+    .frame[data-over="true"] .frame-zone {
+      padding-bottom: 34px;
     }
     .frame-band,
     .frame-field,

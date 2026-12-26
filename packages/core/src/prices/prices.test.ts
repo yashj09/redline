@@ -138,13 +138,24 @@ describe("scenario price source", () => {
     expect(rally.multiplierAt(90)).toBeCloseTo(1.03, 5);
   });
 
+  it("practice repeats without a jump and stays within 2.5% of where it began", () => {
+    const { multiplierAt } = getScenario("practice");
+    expect(multiplierAt(0)).toBe(1);
+    for (let second = 5; second <= 3 * 720; second += 5) {
+      expect(Math.abs(multiplierAt(second) / multiplierAt(second - 5) - 1), `at ${second}`).toBeLessThan(0.0055);
+      expect(multiplierAt(second)).toBeGreaterThanOrEqual(1);
+      expect(multiplierAt(second)).toBeLessThan(1.025);
+      expect(multiplierAt(second)).toBeCloseTo(multiplierAt(second + 720), 10);
+    }
+  });
+
   it("rejects unknown scenarios", () => {
     expect(() => getScenario("nonexistent")).toThrow(/Unknown scenario/);
   });
 });
 
 describe("switchable price source", () => {
-  it("anchors scenarios at the current live price, labels ticks, and switches cleanly back to live", async () => {
+  it("carries every scenario on from the last price, labels ticks, and switches cleanly back to live", async () => {
     let clock = 1_797_770_000;
     let livePriceStr = "0.1200";
     const src = new SwitchablePriceSource({
@@ -186,7 +197,8 @@ describe("switchable price source", () => {
     const c60 = await src.pollOnce(XLM_FEED);
     expect(c60.source).toBe("scenario");
     expect(c60.scenario).toBe("crash");
-    expect(c60.price).toBe(decimalToPrice18("0.1020"));
+    // -15% from where the rally left it
+    expect(c60.price).toBe(decimalToPrice18("0.10506"));
 
     livePriceStr = "0.1215";
     clock += 5;

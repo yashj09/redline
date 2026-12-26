@@ -19,6 +19,8 @@ interface FrameProps {
   readonly side?: ReactNode;
   /** The field is too low for the words beside it. */
   readonly low?: boolean;
+  /** Money stands out of the line, so the words above it make room. */
+  readonly over?: boolean;
   readonly floor?: ReactNode;
   readonly names?: ReactNode;
   readonly caption?: ReactNode;
@@ -52,7 +54,7 @@ function useLineTravel() {
 }
 
 export function Frame({
-  kind = "money", title, sub, above, aboveRef, band, bandProps, field, fieldProps, wide = false, side, low = false, floor, names,
+  kind = "money", title, sub, above, aboveRef, band, bandProps, field, fieldProps, wide = false, side, low = false, over = false, floor, names,
   caption, actions, actionsWide = false, extra, below, style, ref,
 }: FrameProps) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -65,7 +67,7 @@ export function Frame({
 
   const words = <h1 ref={heading} tabIndex={-1} className="text-headline text-balance">{title}</h1>;
   return (
-    <main ref={ref} className="frame" data-kind={kind} data-wide={wide} data-low={low} style={style}>
+    <main ref={ref} className="frame" data-kind={kind} data-wide={wide} data-low={low} data-over={over} style={style}>
       <div className="frame-zone">
         {(above || aboveRef) && <div className="frame-above" ref={aboveRef} aria-hidden="true">{above}</div>}
         {words}

@@ -5,7 +5,7 @@ import type { AgentLog } from "./agent-log";
 import { historyOf } from "./history/history";
 import { ago } from "./history/history-words";
 import { cents, LEAST_TO_TRADE } from "./rules";
-import { wordsFor } from "./strategy-words";
+import { cannotPractise, wordsFor } from "./strategy-words";
 
 const total = (accounts: readonly Account[], of: (account: Account) => number): number =>
   cents(accounts.reduce((sum, account) => sum + of(account), 0));
@@ -15,15 +15,25 @@ const COUNT: readonly string[] = ["no", "one", "two", "three", "four", "five"];
 /** Set up, but never funded, or emptied while it was stopped. */
 export const isEmpty = ({ status, worth }: Account): boolean => status === "stopped" && worth < 0.01;
 
-/** Home's headline, a sentence to a line. */
-export function homeTitle({ current, open }: Accounts): readonly string[] {
+export function nameOf({ row, nth }: Account, options: readonly StrategyOption[]): string {
+  const { name } = wordsFor(row.strategyKind, options);
+  return nth > 1 ? `${name} ${nth}` : name;
+}
+
+/** A stopped agent cannot sell, so a trade it still holds is the owner's to deal with. */
+const waitsForOwner = ({ needsYou, status, inMarket }: Account): boolean =>
+  needsYou || (status === "stopped" && inMarket > 0);
+
+/** Home's headline, a sentence to a line. It counts every open agent, even while the page still shows a closed one. */
+export function homeTitle({ current: chosen, open }: Accounts): readonly string[] {
+  const current = chosen?.status === "closed" ? (open[0] ?? chosen) : chosen;
   if (!current) return ["Your agent is closed."];
   if (current.status === "closed") {
     return ["Your agent is closed.", ...(current.row.lending.loan ? ["Its loan is still open."] : [])];
   }
   const worth = `You have ${usd(total(open, (account) => account.worth))}.`;
   if (open.length > 1) {
-    const waiting = open.filter((account) => account.needsYou).length;
+    const waiting = open.filter(waitsForOwner).length;
     if (waiting === 0) return [worth, "Nothing needs you."];
     return [worth, waiting === 1 ? "One needs you." : `${waiting} need you.`];
   }
@@ -74,7 +84,16 @@ export function lastWords(
   now: number,
   clockSpeed: number,
   options: readonly StrategyOption[],
+  live: boolean,
 ): LastWords {
+  if (!live && cannotPractise(account.row.strategyKind) && account.status === "trading" && account.inMarket === 0) {
+    return {
+      when: "Now",
+      title: "It can\u2019t trade in practice.",
+      detail: "It needs real payments between traders, and practice has none. To see trades here, change how it trades.",
+      refused: false,
+    };
+  }
   const mine = txs.filter(({ mandateId }) => mandateId === account.id);
   const entries = historyOf({ acts: log.acts.slice(-RECENT_ACTS), idle: [] }, mine, now)[0]?.entries ?? [];
   const last = entries.find(({ kind }) => kind !== "owner" || account.status !== "trading");

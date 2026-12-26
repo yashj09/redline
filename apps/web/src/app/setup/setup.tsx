@@ -1,9 +1,10 @@
 import { useEffect } from "react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useOwner } from "../context";
 import { Failure, GoButton, RouteLink } from "../parts";
 import { go, type Route } from "../route";
 import { usd } from "@/stage/money";
-import { NEW_DRAFT } from "../rules";
+import { feeProblem, NEW_DRAFT } from "../rules";
 import { ConnectScreen } from "./connect-screen";
 import { HowScreen } from "./how-screen";
 import { LineScreen } from "./line-screen";
@@ -38,6 +39,7 @@ export function Setup({ route }: { readonly route: Route }) {
 
   if (live && !owner) return <ConnectScreen />;
 
+  const tooDear = feeProblem(draft.fee, draft.deposit);
   const start = async () => {
     if (live) go("setup/start");
     const started = await store.startSetup();
@@ -87,12 +89,23 @@ export function Setup({ route }: { readonly route: Route }) {
         <ReviewScreen
           key="review"
           rules={draft}
+          deposit={draft.deposit}
           made={false}
           onRules={store.setDraft}
-          notice={<Failure view={view} tasks={["setup"]} />}
+          notice={
+            <>
+              {tooDear && (
+                <Alert variant="destructive">
+                  <AlertTitle>The thank-you fee is too large.</AlertTitle>
+                  <AlertDescription>{tooDear}</AlertDescription>
+                </Alert>
+              )}
+              <Failure view={view} tasks={["setup"]} />
+            </>
+          }
           actions={
             <>
-              <GoButton disabled={busy !== null} running={busy === "setup"} onClick={() => void start()}>
+              <GoButton disabled={busy !== null || tooDear !== null} running={busy === "setup"} onClick={() => void start()}>
                 {draft.deposit > 0 ? `Start with ${usd(draft.deposit)}` : "Start it"}
               </GoButton>
               <RouteLink to="setup/money">Back</RouteLink>
@@ -111,12 +124,12 @@ export function Setup({ route }: { readonly route: Route }) {
           onLimit={(limit) => store.setDraft({ limit })}
           step="1 of 3"
           extra={meta?.ai.enabled && <WordsSheet />}
-          actions={
+          actions={(ready) => (
             <>
-              <GoButton onClick={() => go("setup/how")}>Continue</GoButton>
+              <GoButton disabled={!ready} onClick={() => go("setup/how")}>Continue</GoButton>
               {accounts.open.length > 0 && <RouteLink to="home">Cancel</RouteLink>}
             </>
-          }
+          )}
         />
       );
   }

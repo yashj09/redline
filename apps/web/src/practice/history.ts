@@ -19,6 +19,9 @@ export interface History {
   readonly acts: readonly Act[];
   /** Result at which the Agent brakes. It moves when the owner restarts the Agent after a loss. */
   readonly brakeAt: number;
+  /** The owner let it trade again after it locked, so its result counts from there. */
+  readonly restarted: boolean;
+  readonly locked: boolean;
 }
 
 export const EMPTY_HISTORY: History = {
@@ -29,6 +32,8 @@ export const EMPTY_HISTORY: History = {
   checkIns: [],
   acts: [],
   brakeAt: -0.5,
+  restarted: false,
+  locked: false,
 };
 
 const LEDGER_SECONDS = 5;
@@ -57,6 +62,8 @@ export function recordState(history: History, state: ConsoleState, mandate: Cont
     brakeAt: open && lossSince > 0
       ? result + lossSince - tokenAmountToNumber(row.limits.maxDailyLoss)
       : base.mandate && base.samples.length > 0 ? base.brakeAt : -tokenAmountToNumber(row.limits.maxDailyLoss),
+    restarted: base.restarted || (base.locked && row.mode === "Normal"),
+    locked: row.mode === "Stopped",
   };
 }
 

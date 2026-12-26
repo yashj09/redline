@@ -4,10 +4,10 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { price18ToNumber, type ContractId } from "@/lib/wire";
 import { shortUsd, usd, xlmPrice } from "@/stage/money";
-import { accountCaption, homeTitle, isEmpty, lastWords, resultWords } from "./account-words";
+import { accountCaption, homeTitle, isEmpty, lastWords, nameOf, resultWords } from "./account-words";
 import { MOST_ON_HOME, type Account } from "./account";
 import { useCurrent, useOwner } from "./context";
-import { heightUnder, measure, onPhone, useDrawing } from "./figures";
+import { heightAgainst, measure, onPhone, useDrawing } from "./figures";
 import { Frame, LineLabels } from "./frame";
 import { fuseLeft, nextCheckIn } from "./fuse";
 import { LoanLine, OwedLine } from "./loan/loan-line";
@@ -15,7 +15,7 @@ import { loanTitle, xlm } from "./loan/loan-words";
 import { ActionBar, Choice, Failure, GoButton, RouteLink } from "./parts";
 import { go } from "./route";
 import { StopSheet } from "./stop-sheet";
-import { wordsFor } from "./strategy-words";
+import { cannotPractise } from "./strategy-words";
 import { YourAgents } from "./your-agents";
 
 const CHOSEN_SHARE = 0.54;
@@ -40,7 +40,7 @@ export function Home() {
   // The owner was reading about a closed agent, and is now back with the ones that work.
   const looksBack = open.length > 0 && current?.status === "closed";
   useEffect(() => {
-    if (looksBack) store.choose(null);
+    if (looksBack) store.showOpen();
   }, [looksBack, store]);
   if (looksBack) return null;
   return open.length > 0 ? <OpenHome /> : <ClosedHome />;
@@ -101,7 +101,7 @@ function OpenHome() {
 
   const root = useRef<HTMLElement>(null);
   const field = useRef<HTMLDivElement>(null);
-  const waiting = view.log.acts.length === 0 && current.status === "trading";
+  const reading = view.log.acts.length === 0 && (live || !cannotPractise(current.row.strategyKind));
 
   useDrawing(({ now, tweens, draw, calm }) => {
     const { left, width, height } = measure(field.current!);
@@ -114,8 +114,8 @@ function OpenHome() {
       const x = tweens.to(`x-${account.id}`, cols[i]!.x, 420, now) + left;
       const w = tweens.to(`w-${account.id}`, cols[i]!.w, 420, now);
       const money = tweens.to(`money-${account.id}`, account.inMarket, 620, now);
-      const tall = heightUnder(money, account.limit, height);
-      const text = many && (!chosen || w / Math.max(1, tall) < 1.1) ? `$${Math.round(money)}` : usd(money);
+      const tall = heightAgainst(money, account.limit, height);
+      const text = many && (!chosen || w / Math.max(1, tall) < 1.1) ? shortUsd(Math.round(money)) : usd(money);
       draw(part("figure"), text, { x, y: height + 2, width: w, height: tall > 0 ? tall + 2 : 0 });
       place(part("limit"), x);
       place(part("still"), x);
@@ -131,6 +131,7 @@ function OpenHome() {
     <>
       <Frame
         ref={root}
+        over={shown.some(({ room }) => room < 0)}
         title={sentences(homeTitle(view.accounts))}
         sub={<p>{resultWords(open)}</p>}
         band={
@@ -159,7 +160,7 @@ function OpenHome() {
                 />
                 {account.inMarket === 0 && (
                   <span className="frame-still" data-agent={account.id} data-part="still">
-                    {account.status === "trading" ? (waiting && account.id === current.id ? "Reading the market" : "Waiting") : ""}
+                    {account.status === "trading" ? (reading && account.id === current.id ? "Reading the market" : "Waiting") : ""}
                   </span>
                 )}
               </div>
@@ -180,7 +181,7 @@ function OpenHome() {
                     value={account.id}
                     data-agent={account.id}
                     data-part="pick"
-                    aria-label={`${wordsFor(account.row.strategyKind, options).name}. ${usd(account.inMarket)} in the market, limit ${usd(account.limit)}.`}
+                    aria-label={`${nameOf(account, options)}. ${usd(account.inMarket)} in the market, limit ${usd(account.limit)}.`}
                   />
                 ))}
               </ToggleGroup>
@@ -197,7 +198,7 @@ function OpenHome() {
               data-part="name"
               className={account.id === current.id ? "font-[680]" : "text-muted-foreground"}
             >
-              {wordsFor(account.row.strategyKind, options).name}
+              {nameOf(account, options)}
             </span>
           ))
         }
@@ -283,10 +284,10 @@ function place(node: HTMLElement | undefined, left: number, width?: number): voi
 }
 
 function LastThing() {
-  const { view } = useOwner();
+  const { view, live } = useOwner();
   const current = useCurrent();
   const { state, log, options } = view;
-  const words = lastWords(current, log, state?.txs ?? [], state?.now ?? 0, state?.clockSpeed ?? 1, options);
+  const words = lastWords(current, log, state?.txs ?? [], state?.now ?? 0, state?.clockSpeed ?? 1, options, live);
   const { feed } = state!;
   return (
     <>

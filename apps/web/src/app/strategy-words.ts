@@ -38,6 +38,9 @@ const WORDS: Readonly<Record<string, StrategyWords>> = {
   },
 };
 
+/** The practice market has a price, but no other traders to pay this one. */
+export const cannotPractise = (kind: string): boolean => kind === "carry";
+
 export function wordsFor(kind: string, options: readonly StrategyOption[] = []): StrategyWords {
   const option = options.find(({ id }) => id === kind);
   const line = option?.description ?? "";

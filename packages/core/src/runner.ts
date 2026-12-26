@@ -514,6 +514,11 @@ export class Runner<S> {
     this.limits = limits;
   }
 
+  /** The Strategy starts over from the next price, and no longer remembers the ones before it. */
+  resetStrategy(): void {
+    this.strategyState = this.options.strategy.init();
+  }
+
   resetRiskState(equity: TokenAmount, at: UnixSeconds): RiskState {
     this.riskState = initRiskState(equity, at);
     if (this.options.riskStatePath) {

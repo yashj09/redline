@@ -38,6 +38,17 @@ const GAP_AT_LINE = 10;
 export const heightUnder = (money: number, limit: number, field: number): number =>
   Math.min(field - GAP_AT_LINE, (money / limit) * field);
 
+/** How far money that is over the line stands out of it, past the line's own thickness. */
+const POKE = { phone: { line: 30, least: 8, most: 18 }, wide: { line: 32, least: 12, most: 32 } };
+
+/** Money in the market, against the line. The owner can move the line under an open trade, and then the trade stands out of it. */
+export function heightAgainst(money: number, limit: number, field: number): number {
+  if (money <= limit) return heightUnder(money, limit, field);
+  const { line, least, most } = onPhone() ? POKE.phone : POKE.wide;
+  const past = (money / limit - 1) * field - line;
+  return field + line + Math.min(most, Math.max(least, past));
+}
+
 export const onPhone = (): boolean => innerWidth < 768;
 
 /** Calls `paint` every frame while the screen is up. Each paint reads the newest state. */

@@ -3,7 +3,7 @@ import { usd } from "@/stage/money";
 import type { Account } from "./account";
 import { attentionWords } from "./attention-words";
 import { useCurrent, useOwner } from "./context";
-import { heightUnder, measure, useDrawing } from "./figures";
+import { heightAgainst, heightUnder, measure, useDrawing } from "./figures";
 import { Frame, LineLabels } from "./frame";
 import { fuseLeft } from "./fuse";
 import { ActionBar, Choice, Failure, RouteLink } from "./parts";
@@ -29,6 +29,7 @@ export function Attention() {
   return (
     <Frame
       kind={choices > 1 ? "choices" : "money"}
+      over={current.inMarket > current.limit}
       title={words.title}
       sub={<p>{words.sub}</p>}
       band={<LineLabels limit={current.limit} right={heldBy(live)} />}
@@ -75,15 +76,17 @@ function Fuse({ account, speed }: { readonly account: Account; readonly speed: n
 function MoneyFigure({ account }: { readonly account: Account }) {
   const host = useRef<HTMLDivElement>(null);
   const figure = useRef<HTMLDivElement>(null);
-  const shown = account.inMarket > 0 ? account.inMarket : account.worth;
+  const trade = account.inMarket > 0;
+  const shown = trade ? account.inMarket : account.worth;
   useDrawing(({ now, tweens, draw }) => {
     const { left, width, height } = measure(host.current!.parentElement!);
     const money = tweens.to(`money-${account.id}`, shown, 620, now);
-    draw(figure.current, usd(money), { x: left, y: height + 2, width, height: heightUnder(money, account.limit, height) });
+    const tall = (trade ? heightAgainst : heightUnder)(money, account.limit, height);
+    draw(figure.current, usd(money), { x: left, y: height + 2, width, height: tall });
   });
   return (
     <div ref={host} aria-hidden="true">
-      <div ref={figure} className={account.inMarket > 0 ? "figure" : "figure text-muted-foreground"} />
+      <div ref={figure} className={trade ? "figure" : "figure text-muted-foreground"} />
     </div>
   );
 }

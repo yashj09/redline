@@ -29,16 +29,24 @@ async function kill(p: Practice): Promise<void> {
 const unwind = (p: Practice) => p.post("/api/unwind/stranger", { mandateId: p.row().mandateId });
 
 /** Real seconds until the row passes, checked every tenth of a second. */
-async function secondsUntil(p: Practice, done: (row: ReturnType<Practice["row"]>) => boolean): Promise<number> {
-  for (let tenths = 0; tenths <= 200; tenths += 1) {
+async function secondsUntil(p: Practice, done: (row: ReturnType<Practice["row"]>) => boolean, patience = 20): Promise<number> {
+  for (let tenths = 0; tenths <= patience * 10; tenths += 1) {
     if (done(p.row())) return tenths / 10;
     await p.time.advance(100);
   }
-  throw new Error(`Still waiting after 20 s: ${p.row().mode}, ${p.row().unwindable}`);
+  throw new Error(`Still waiting after ${patience} s: ${p.row().mode}, ${p.row().unwindable}`);
 }
 
+/** Every trade this Mandate made, with its time on the Agent's clock. */
+const trades = (p: Practice, mandateId: string) =>
+  p.events.flatMap((ev) => {
+    if (ev.event !== "decision" || ev.data.mandate !== mandateId || ev.data.outcome.kind !== "simulated") return [];
+    const { kind } = ev.data.intent;
+    return kind === "open" || kind === "reduce" ? [{ kind, at: ev.data.at }] : [];
+  });
+
 describe("paper demo at 10x", () => {
-  it("opens the 10 USDC long within 2 seconds and then holds it", async () => {
+  it("opens the 10 USDC long within 2 seconds, then keeps selling and buying without hitting its brake", async () => {
     const p = await open();
     const started = await start(p);
     expect(started.status).toBe(200);
@@ -58,9 +66,41 @@ describe("paper demo at 10x", () => {
     });
     expect(p.engine.getState()).toMatchObject({ clockSpeed: 10, now: p.engine.getState().feed!.observedAt });
 
-    await p.time.advance(5 * 60_000);
-    expect(p.row()).toMatchObject({ mode: "Normal", unwindable: null, agentRunning: true });
-    expect(p.row().position?.unlocksAt).toBe(opened.position!.unlocksAt);
+    const openedAtMs = p.time.nowMs();
+    expect(await secondsUntil(p, (row) => row.position === null, 60)).toBeGreaterThan(30);
+    expect(await secondsUntil(p, (row) => row.position !== null, 60)).toBeLessThanOrEqual(6);
+
+    const began = p.events.length;
+    await p.time.advance(5 * 60_000 - (p.time.nowMs() - openedAtMs));
+    const row = p.row();
+    expect(row).toMatchObject({ mode: "Normal", agentRunning: true });
+    expect(p.engine.getState().now).toBeGreaterThan(row.position?.unlocksAt ?? 0);
+    const seen = p.events.slice(began).flatMap((ev) => (ev.event === "state" ? [ev.data.strategies[0]!] : []));
+    expect(seen.every(({ unwindable, mode }) => unwindable === null && mode === "Normal")).toBe(true);
+    expect(trades(p, row.mandateId).filter(({ kind }) => kind === "reduce").length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("never jumps the price when a script starts", async () => {
+    const p = await open();
+    const price = () => p.engine.getState().feed!.price;
+    const keepsPrice = async (what: string, act: () => Promise<unknown>) => {
+      const before = price();
+      await act();
+      expect(price(), what).toBe(before);
+    };
+    const script = (name: string) => () => p.post("/api/scenario", { name });
+    await p.pass(1);
+    await keepsPrice("first demo", () => start(p));
+    await p.pass(300);
+    await keepsPrice("demo again", () => start(p));
+    await p.pass(300);
+    await keepsPrice("rally", script("rally"));
+    await p.pass(30);
+    await keepsPrice("practice after a rally", script("practice"));
+    await p.pass(30);
+    await keepsPrice("crash", script("crash"));
+    await p.pass(80);
+    await keepsPrice("demo after a crash", () => start(p));
   });
 
   it.each([
@@ -172,6 +212,60 @@ describe("paper demo at 10x", () => {
       });
       expect(txs.map((tx) => tx.mandateId), phase).toEqual(txs.map(() => p.row().mandateId));
       expect(p.ownerBalance(), phase).toBe(300_000_000n);
+    }
+  });
+});
+
+describe("starting one agent while another trades", () => {
+  const PRACTICE_LOOP = 720;
+
+  async function setUp(p: Practice, strategyKind: string): Promise<string> {
+    const { mandateId } = (await p.post("/api/owner/actions", { kind: "deploy", strategyKind })).body;
+    await p.post("/api/owner/actions", { kind: "deposit", mandateId, amount: "100000000" });
+    await p.post("/api/owner/actions", { kind: "set-mode", mandateId, to: "Normal" });
+    await p.post("/api/agent/start", { mandateId });
+    await p.post("/api/scenario", { name: "practice" });
+    return mandateId;
+  }
+
+  /** When the first agent sold, with another one started at this second of the market, or with none. */
+  async function sales(strategyKind: string, at: number, startAnother: ((p: Practice) => Promise<unknown>) | null) {
+    const p = await open();
+    await p.post("/api/demo/owner");
+    await p.pass(1);
+    const first = await setUp(p, strategyKind);
+    await p.pass(at);
+    const since = p.engine.getState().now;
+    await startAnother?.(p);
+    await p.pass(PRACTICE_LOOP);
+    const sold = trades(p, first).flatMap((trade) => (trade.kind === "reduce" ? [trade.at - since] : []));
+    await p.stop();
+    practice = null;
+    return sold.filter((after) => after >= 0);
+  }
+
+  it.each(["trend", "breakout", "basis"])("never makes a %s agent sell sooner than it would have", async (kind) => {
+    for (const at of [60, 200, 430, 445, 460, 700]) {
+      const [alone = Infinity] = await sales(kind, at, null);
+      for (const another of [start, (p: Practice) => setUp(p, "trend")]) {
+        const [together = Infinity] = await sales(kind, at, another);
+        expect(together, `${another === start ? "demo" : "setup"} at ${at}`).toBeGreaterThanOrEqual(alone);
+      }
+    }
+  });
+
+  it("lets a new agent trade within 3 seconds, however far on the market is", async () => {
+    for (const at of [60, 200, 430, 600]) {
+      const p = await open();
+      await p.post("/api/demo/owner");
+      await p.pass(1);
+      await setUp(p, "trend");
+      await p.pass(at);
+      const second = await setUp(p, "trend");
+      await p.time.advance(3_000);
+      expect(trades(p, second).map(({ kind }) => kind), `at ${at}`).toEqual(["open"]);
+      await p.stop();
+      practice = null;
     }
   });
 });

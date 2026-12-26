@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { HOSTED } from "@/lib/build";
 import { shortUsd, usd } from "@/stage/money";
 import type { Account } from "./account";
 import { Contracts } from "./contracts";
@@ -34,6 +35,11 @@ export function MoneySheet() {
               ? "The contracts and the transactions are real. The money is test money, with no value. The price is live until you script it here, and the trades that causes are real testnet trades."
               : "The money isn\u2019t real. The price starts from the live one, then follows a script. So it\u2019s safe to see what happens when things go wrong."}
           </SheetDescription>
+          {!live && (
+            <p className="text-note text-muted-foreground">
+              {HOSTED ? "Reloading clears this." : "It lasts until you stop the local agent."}
+            </p>
+          )}
         </SheetHeader>
         {testable && <Levers account={testable} onDone={() => setOpen(false)} />}
         <Failure view={view} tasks={["crash", "rally", "live-price", "too-much", "silence", "passer-by", "connect-demo", "connect-wallet"]} />
@@ -62,6 +68,7 @@ function Levers({ account, onDone }: { readonly account: Account; readonly onDon
   const busy = view.busy !== null;
   const speed = view.state?.clockSpeed ?? 1;
   const working = status === "trading";
+  const checksIn = row.heartbeat.sending && row.agentRunning;
   const tooMuch = Math.round(limit * TOO_MUCH);
   const act = async (work: () => Promise<boolean>, next: Route) => {
     if (!(await work())) return;
@@ -74,7 +81,7 @@ function Levers({ account, onDone }: { readonly account: Account; readonly onDon
       <Choice
         disabled={busy || !working || inMarket === 0}
         running={view.busy === "crash"}
-        note={inMarket === 0 ? "It needs a trade open first." : "XLM falls 6% at once, then on to 15%."}
+        note={!working ? "It isn\u2019t trading right now." : inMarket === 0 ? "It needs a trade open first." : "XLM falls 6% at once, then on to 15%."}
         onClick={() => void act(store.crash, "home")}
       >
         Crash the price
@@ -88,9 +95,11 @@ function Levers({ account, onDone }: { readonly account: Account; readonly onDon
         Ask for too much
       </Choice>
       <Choice
-        disabled={busy || !row.heartbeat.sending || !row.agentRunning}
+        disabled={busy || !checksIn}
         running={view.busy === "silence"}
-        note={`After ${silenceAllowed} seconds of silence${speed > 1 ? ` (${Math.round(silenceAllowed / speed)} here)` : ""}, anyone can close it.`}
+        note={checksIn
+          ? `After ${silenceAllowed} seconds of silence${speed > 1 ? ` (${Math.round(silenceAllowed / speed)} here)` : ""}, anyone can close it.`
+          : "It has already stopped checking in."}
         onClick={() => void act(store.silence, "home")}
       >
         Stop its check-ins

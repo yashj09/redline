@@ -12,7 +12,7 @@ import {
   type StrategyOption,
 } from "@/lib/wire";
 import { accountsOf, type Accounts } from "./account";
-import { keepAgent, lastAgent } from "./last-agent";
+import { keepAgent, lastAgent } from "./kept";
 import { append, EMPTY_LOG, explained, logOf, stoppedItself, type AgentLog } from "./agent-log";
 
 const HISTORY_LIMIT = 500;
@@ -31,7 +31,7 @@ export const EMPTY_FEED: Feed = {
   state: null,
   meta: null,
   options: [],
-  accounts: { open: [], shown: [], current: null, owing: [] },
+  accounts: { open: [], shown: [], current: null, owing: [], all: [] },
   log: EMPTY_LOG,
   connected: true,
 };

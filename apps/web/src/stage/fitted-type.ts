@@ -7,9 +7,11 @@ import "./figure.css";
 const STRETCHES = [62, 75, 87.5, 100, 112.5, 125] as const;
 const NARROWEST = STRETCHES[0];
 const WIDEST = STRETCHES[STRETCHES.length - 1]!;
-const GLYPHS = "$0123456789.\u2212Refusd";
+const GLYPHS = "$0123456789.,\u2212Refusd";
 const PROBE = 200;
 const FAMILY = "Archivo";
+/** Small enough that a comma beside giant digits still reads as one. */
+const COMMA_SCALE = 0.8;
 
 interface Glyph {
   readonly advances: readonly number[];
@@ -30,8 +32,8 @@ export class FittedType {
   private readonly cap: number;
   private readonly ascender: number;
   private readonly baseline: number;
-  /** The dollar sign reaches past the digits, so it is scaled and dropped to stand level with them. */
-  private readonly dollar: { readonly scale: number; readonly drop: number };
+  /** The dollar sign and the comma reach under the digits, so they are scaled and lifted to stand level with them. */
+  private readonly lifted: ReadonlyMap<string, { readonly scale: number; readonly lift: number }>;
 
   constructor() {
     const context = document.createElement("canvas").getContext("2d")!;
@@ -50,10 +52,13 @@ export class FittedType {
     this.cap = digit.actualBoundingBoxAscent / PROBE;
     this.ascender = context.measureText("d").actualBoundingBoxAscent / PROBE;
     this.baseline = 0.5 + (digit.fontBoundingBoxAscent - digit.fontBoundingBoxDescent) / PROBE / 2;
-    this.dollar = {
-      scale: digit.actualBoundingBoxAscent / (dollar.actualBoundingBoxAscent + dollar.actualBoundingBoxDescent),
-      drop: dollar.actualBoundingBoxDescent / PROBE,
-    };
+    this.lifted = new Map([
+      ["$", {
+        scale: digit.actualBoundingBoxAscent / (dollar.actualBoundingBoxAscent + dollar.actualBoundingBoxDescent),
+        lift: dollar.actualBoundingBoxDescent / PROBE,
+      }],
+      [",", { scale: COMMA_SCALE, lift: context.measureText(",").actualBoundingBoxDescent / PROBE }],
+    ]);
   }
 
   /** The height at which this text fills a width without being squeezed past the font's own narrowest cut. */
@@ -86,8 +91,12 @@ export class FittedType {
     return word ? this.ascender : this.cap;
   }
 
+  private scaleOf(glyph: string): number {
+    return this.lifted.get(glyph)?.scale ?? 1;
+  }
+
   private edge(glyph: string, side: "left" | "right"): number {
-    return this.glyphs.get(glyph)![side] * (glyph === "$" ? this.dollar.scale : 1);
+    return this.glyphs.get(glyph)![side] * this.scaleOf(glyph);
   }
 
   /** Ink width of the text at each stretch, for a font size of one pixel. */
@@ -95,7 +104,7 @@ export class FittedType {
     const edges = this.edge(text[0]!, "left") + this.edge(text.at(-1)!, "right");
     return STRETCHES.map((stretch, i) => {
       const advance = [...text].reduce(
-        (sum, glyph) => sum + this.glyphs.get(glyph)!.advances[i]! * (glyph === "$" ? this.dollar.scale : 1),
+        (sum, glyph) => sum + this.glyphs.get(glyph)!.advances[i]! * this.scaleOf(glyph),
         0,
       );
       return advance - edges * Math.min(0.9, stretch / 100);
@@ -108,9 +117,10 @@ export class FittedType {
       ...[...text].map((glyph) => {
         const span = document.createElement("span");
         span.textContent = glyph;
-        if (glyph === "$") {
-          span.style.fontSize = `${this.dollar.scale}em`;
-          span.style.transform = `translateY(${-this.dollar.drop}em)`;
+        const lifted = this.lifted.get(glyph);
+        if (lifted) {
+          span.style.fontSize = `${lifted.scale}em`;
+          span.style.transform = `translateY(${-lifted.lift}em)`;
         }
         return span;
       }),

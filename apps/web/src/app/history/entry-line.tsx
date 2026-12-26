@@ -6,7 +6,7 @@ import { txExplorerUrl, type DecisionView, type TxRecord } from "@/lib/wire";
 import { useOwner } from "../context";
 import { TxLink } from "../tx-link";
 import type { Entry } from "./history";
-import { clockTime, numbers, ruleCheck } from "./history-words";
+import { clockTime, makeUp, numbers, ruleCheck } from "./history-words";
 
 interface EntryLineProps {
   readonly entry: Entry;
@@ -70,9 +70,15 @@ function DecisionFacts({ decision, txs, many }: { readonly decision: DecisionVie
   // The state keeps only the newest transactions, but a live hash is always on the ledger.
   const tx = txHash && (txs.find(({ hash }) => hash === txHash) ?? { hash: txHash, explorerUrl: live ? txExplorerUrl(txHash) : null });
   const explaining = view.busy === "explain";
+  const made = makeUp(decision);
   return (
     <div className="flex flex-col gap-1.5 not-first:mt-2">
       {many && <p className="font-[680]">{STEP_NAMES[intentKind]}</p>}
+      {made && (
+        <p>
+          <b className="font-[680]">The trade.</b> {made}
+        </p>
+      )}
       {trade && (
         <>
           <p>

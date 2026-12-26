@@ -1,8 +1,10 @@
-export const usd = (amount: number): string => `$${Math.abs(amount).toFixed(2)}`;
+const separated = (digits: string): string => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+export const usd = (amount: number): string => `$${separated(Math.abs(amount).toFixed(2))}`;
 
 /** Whole dollars lose their cents: "$10", but "$10.50". */
 export const shortUsd = (amount: number): string =>
-  Number.isInteger(Math.round(amount * 100) / 100) ? `$${Math.round(Math.abs(amount))}` : usd(amount);
+  Number.isInteger(Math.round(amount * 100) / 100) ? `$${separated(String(Math.round(Math.abs(amount))))}` : usd(amount);
 
 export const signedUsd = (amount: number): string => {
   const cents = Math.round(amount * 100);

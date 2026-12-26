@@ -64,13 +64,13 @@ export class SwitchablePriceSource implements PriceSource {
     return this.live(feedId).current() ?? undefined;
   }
 
-  /** A scenario scales the last live price, or carries on from the last price of any kind. */
-  setScenario(name: string | null, from: "live" | "latest" = "live"): void {
+  /** A scenario carries on from the last price, live or scripted, so starting one never moves the price. */
+  setScenario(name: string | null): void {
     this.scenarioDef = name === null ? null : getScenario(name);
     this.anchors.clear();
     if (this.scenarioDef) {
       for (const feedId of this.liveByFeed.keys()) {
-        const tick = from === "live" ? this.latestLive(feedId) : this.latest(feedId);
+        const tick = this.latest(feedId);
         if (tick) this.anchors.set(feedId, { tick, startedAt: this.clock.now() });
       }
     }

@@ -108,7 +108,7 @@ export function ResultLine({ history }: { readonly history: History }) {
       </p>
       <div className="absolute inset-x-0 h-px bg-foreground" style={{ top: HEIGHT + 18 }} />
       <span className="absolute left-gutter text-sm text-muted-foreground" style={{ top: HEIGHT + 24 }}>
-        Each mark is a check-in with the contract.
+        Each mark is a practice check-in.
       </span>
     </div>
   );

@@ -55,7 +55,8 @@ export interface StageState {
   readonly checkIn: CheckIn | null;
   readonly clockSpeed: number;
   readonly priceBeforeCrash: number | null;
-  readonly restarted: boolean;
+  /** It has had a trade open, so an empty stage means it is between two. */
+  readonly traded: boolean;
   readonly pending: Command | null;
   readonly payout: Payout | null;
   readonly trouble: Trouble | null;
@@ -94,7 +95,7 @@ export function newRun(run: number, now: number): StageState {
     checkIn: null,
     clockSpeed: 1,
     priceBeforeCrash: null,
-    restarted: false,
+    traded: false,
     pending: null,
     payout: null,
     trouble: null,
@@ -195,6 +196,7 @@ function followEngine(state: StageState, engine: ConsoleState, now: number): Sta
     beats,
     clockSpeed: engine.clockSpeed,
     checkIn: trackCheckIn(state, row, engine.clockSpeed, now),
+    traded: state.traded || phase === "trading",
     priceBeforeCrash: tail.phase === "trading" || tail.phase === "waiting" ? tail.frame.price : state.priceBeforeCrash,
     trouble: frame.price === null ? state.trouble : null,
   }, now);
@@ -253,7 +255,7 @@ export function reduce(state: StageState, event: StageEvent, now: number): Stage
         ...state,
         ask: NO_ASK,
         pending: event.command,
-        ...(event.command === "restart" ? { restarted: true, crashedOnce: true } : {}),
+        ...(event.command === "restart" ? { crashedOnce: true } : {}),
       };
     case "command-done":
       if (event.run !== state.run) return state;

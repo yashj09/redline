@@ -96,7 +96,7 @@ function answerWords(ask: Extract<Ask, { kind: "answered" }>, status: Words): Wo
       };
     }
     case "within-limits": {
-      const head = `Size is fine. ${usd(amount)} is inside your line.`;
+      const head = `${usd(amount)} is fine for one trade.`;
       return {
         ...status,
         note: [
@@ -106,7 +106,7 @@ function answerWords(ask: Extract<Ask, { kind: "answered" }>, status: Words): Wo
         ],
         answer: {
           head,
-          body: CHECKED,
+          body: `The size check asks about one trade on an empty account. ${CHECKED}`,
           extra: "A real trade would also need a signed price.",
           showContract: true,
           showRefusedTx: false,
@@ -144,8 +144,13 @@ function storyWords(state: StageState, act: Act | null, now: number): Words {
 
   switch (phase) {
     case "waiting": {
-      const status = state.mandate ? "The agent is reading live prices." : "The agent is starting up.";
-      return { voice: null, status, statusWhy: "", hint: state.mandate ? FUSE_HINT : "", spoken: "" };
+      const status = state.mandate ? "The agent is reading the price." : "The agent is starting up.";
+      return {
+        voice: null,
+        ...(state.traded && act?.trade ? acted : { status, statusWhy: "" }),
+        hint: state.mandate ? FUSE_HINT : "",
+        spoken: state.traded ? "Between trades. The agent is waiting for its next one." : "",
+      };
     }
     case "trading": {
       const room = `${shortUsd(frame.held)} in the market. ${shortUsd(LIMIT - frame.held)} of room left.`;
@@ -267,7 +272,7 @@ export function sceneOf(state: StageState, acts: readonly Act[], now: number): S
     ghostStands: ask.kind === "asking",
     refused: ask.kind === "answered" && ask.answer.kind === "refused",
     loss: falling ? { amount: frame.loss, brake: frame.brake } : null,
-    empty: phase === "waiting" && !asked ? (state.restarted ? "Waiting for its next trade" : "Waiting for its first trade") : null,
+    empty: phase === "waiting" && !asked ? (state.traded ? "Waiting for its next trade" : "Waiting for its first trade") : null,
     status: trouble?.text ?? words.status,
     statusWhy: trouble ? "You can still ask the contract." : words.statusWhy,
     room: phase === "trading" && ask.kind === "none" ? `${shortUsd(LIMIT - frame.held)} of room left` : null,

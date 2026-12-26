@@ -79,16 +79,16 @@ export function Change({ route }: { readonly route: Route }) {
           inMarket={current.inMarket}
           step={restarts ? "1 of 2" : `It is at ${usd(before.limit)} now.`}
           notice={failure}
-          actions={
+          actions={(ready) =>
             restarts ? (
               <>
-                <GoButton onClick={() => go("change/how")}>Continue</GoButton>
+                <GoButton disabled={!ready} onClick={() => go("change/how")}>Continue</GoButton>
                 {cancel}
               </>
             ) : (
               <>
                 <GoButton
-                  disabled={busy !== null || rules.limit === before.limit}
+                  disabled={!ready || busy !== null || rules.limit === before.limit}
                   running={saving}
                   onClick={() => void save()}
                 >

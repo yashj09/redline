@@ -192,6 +192,8 @@ const DEMO_LIMITS: LimitsForm = {
   maxOrderNotional: parseTokenAmount(200_000_000n), // 20 USDC
 };
 const DEMO_DEPOSIT = parseTokenAmount(200_000_000n); // 20 USDC
+/** The scripted price that practice agents trade on. */
+const PRACTICE_MARKET = "practice";
 /** Actions that make the demo Mandate the Owner's own, so the next demo leaves it alone. */
 const OWNED_BY: ReadonlySet<OwnerAction["kind"]> = new Set(["set-limits", "deposit", "withdraw"]);
 
@@ -1295,6 +1297,8 @@ export class AgentEngine {
       const now = this.clock.now();
       if (entry.runner) {
         entry.runner.resetRiskState(equity, now);
+        // Averages that remember a scripted crash would keep it from buying the climb that follows.
+        if (this.runMode === "paper" && entry.positions.length === 0) entry.runner.resetStrategy();
       } else {
         saveRiskStateFile(this.riskStatePath(mandateId), initRiskState(equity, now));
       }
@@ -2116,20 +2120,20 @@ export class AgentEngine {
     this.emitState();
   }
 
+  /** The practice market opens with a climb, so a new agent soon trades. A short bet of another agent would lose on it. */
   setScenario(name: string | null): FeedView | null {
-    if (name === "crash") {
-      // Past its 30 s lock, the Strategy sells out of a steady fall before the loss limit trips.
-      this.priceSource.setScenario("flash-crash", "latest");
-    } else {
-      this.priceSource.setScenario(name);
+    if (name === PRACTICE_MARKET && this.priceSource.activeScenario() === PRACTICE_MARKET && this.anyoneShort()) {
+      return this.getState().feed;
     }
+    // Past its 30 s lock, the Strategy sells out of a steady fall before the loss limit trips.
+    this.priceSource.setScenario(name === "crash" ? "flash-crash" : name);
     this.emitState();
     return this.getState().feed;
   }
 
   /**
-   * Replaces the last demo Mandate with a new one, and scripts a price its Strategy buys. Mandates the Owner set up
-   * stay, and so does a demo Mandate the Owner has changed.
+   * Replaces the last demo Mandate with a new one, and starts the practice market. Mandates the Owner set up stay, and so
+   * does a demo Mandate the Owner has changed.
    */
   async startDemo(): Promise<ContractId> {
     if (this.runMode !== "paper") throw new StrategyConflict("The demo only runs in paper mode");
@@ -2158,8 +2162,12 @@ export class AgentEngine {
 
     // The agent subscribes first, so its averages start from the price before the climb.
     await this.startAgent(mandateId);
-    this.setScenario("lift");
+    this.setScenario(PRACTICE_MARKET);
     return mandateId;
+  }
+
+  private anyoneShort(): boolean {
+    return this.getState().strategies.some(({ position }) => position?.side === "short");
   }
 
   private handleDecision(entry: ManagedMandate, decision: Decision): void {

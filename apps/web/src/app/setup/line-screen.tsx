@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { MoveVerticalIcon } from "lucide-react";
-import { usd } from "@/stage/money";
+import { shortUsd, usd } from "@/stage/money";
 import { measure, onPhone, useDrawing } from "../figures";
 import { Frame } from "../frame";
 import { AmountInput } from "../parts";
@@ -18,13 +18,18 @@ const SENTENCE_ROOM = 116;
 /** The input and its note need this much height beside the figure. */
 const WORDS_ROOM = 205;
 
+function limitProblem(amount: number | null): string | null {
+  if (amount === null || amount < 1) return "Type an amount of $1 or more.";
+  return amount > HIGHEST_LIMIT ? `The most is ${shortUsd(HIGHEST_LIMIT)}. Type that or less.` : null;
+}
+
 interface LineScreenProps {
   readonly title: string;
   readonly limit: number;
   readonly onLimit: (limit: number) => void;
   readonly inMarket?: number;
   readonly step?: ReactNode;
-  readonly actions: ReactNode;
+  readonly actions: (ready: boolean) => ReactNode;
   readonly extra?: ReactNode;
   readonly notice?: ReactNode;
 }
@@ -64,9 +69,9 @@ export function LineScreen({ title, limit, onLimit, inMarket = 0, step, actions,
   const type = (text: string) => {
     const amount = readAmount(text);
     setTyped(text);
-    if (amount !== null && amount >= 1) onLimit(Math.min(HIGHEST_LIMIT, amount));
+    if (limitProblem(amount) === null) onLimit(amount!);
   };
-  const typedBadly = typed !== null && (readAmount(typed) ?? 0) < 1;
+  const problem = typed === null ? null : limitProblem(readAmount(typed));
 
   const grab = {
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
@@ -127,12 +132,12 @@ export function LineScreen({ title, limit, onLimit, inMarket = 0, step, actions,
           <AmountInput
             id="limit"
             label="Drag the line, or type it"
-            value={typed ?? String(limit)}
-            error={typedBadly ? "Type an amount of $1 or more." : null}
+            value={typed ?? shortUsd(limit).slice(1)}
+            error={problem}
             onChange={type}
-            onBlur={() => setTyped(null)}
+            onBlur={() => { if (!problem) setTyped(null); }}
           />
-          {!typedBadly && (
+          {!problem && (
             <p>
               {inMarket > limit
                 ? `It already has ${usd(inMarket)} in the market. That trade stays open. It just can\u2019t add to it.`
@@ -145,7 +150,7 @@ export function LineScreen({ title, limit, onLimit, inMarket = 0, step, actions,
       caption={step && <p className="text-note text-muted-foreground">{step}</p>}
       actions={
         <>
-          {actions}
+          {actions(problem === null)}
           {extra && <span className="max-md:hidden">{extra}</span>}
         </>
       }

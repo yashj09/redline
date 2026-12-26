@@ -25,11 +25,12 @@ export function OnItsOwn({ history, onNearApp }: OnItsOwnProps) {
     <Section title="It trades on its own." className="pt-[clamp(3rem,6vw,6rem)]">
       <div className="mt-6 flex flex-wrap items-end justify-between gap-x-12 gap-y-4">
         <p className="max-w-[31rem] text-lede text-pretty">
-          Nobody presses buy here. The agent reads the price, decides, and stays inside your line.
+          Nobody presses buy here. The agent reads the price, decides, and stays inside your line. Each trade is a leveraged
+          perpetual: $10 of XLM with $3 behind it.
         </p>
         <p className="flex items-baseline gap-3 text-lede">
-          The agent’s result
-          <b className="text-title tabular-nums">{signedUsd(result)}</b>
+          The agent’s result{history.restarted && " since you restarted it"}
+          <b className="shrink-0 text-title tabular-nums">{signedUsd(result)}</b>
         </p>
       </div>
       <div className="mt-8">

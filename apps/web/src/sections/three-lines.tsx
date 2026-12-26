@@ -14,7 +14,7 @@ const LINES = [
   {
     rule: "h-2 bg-linear-to-r from-foreground from-62% to-border to-62%",
     title: "Anyone can end it.",
-    text: "The agent has to keep checking in. If it goes quiet for about a minute, any passer-by can close the account for a small thank-you fee. The rest goes back to you.",
+    text: "The agent has to keep checking in. If it goes quiet for about a minute, any passer-by can close the account for a small thank-you fee. The rest goes back to you. An open trade also needs a fresh price signed by our price signer. If that is offline, closing has to wait.",
   },
 ] as const;
 

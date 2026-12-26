@@ -32,7 +32,7 @@ export function movesFor(state: StageState, now: number): { readonly moves: Move
       return {
         moves: [
           breakIt(state.pending ? "One moment" : state.ask.kind === "asking" ? "Asking now" : null),
-          crashIt(phase === "waiting" ? "No trade yet" : canCommand(state, "crash") ? null : "One moment"),
+          crashIt(phase === "waiting" ? (state.traded ? "Between trades" : "No trade yet") : canCommand(state, "crash") ? null : "One moment"),
           killIt(canCommand(state, "kill") ? null : state.mandate ? "One moment" : "Not started"),
         ],
         lead: phase === "waiting" && lead === 1 ? null : lead,

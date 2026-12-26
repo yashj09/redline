@@ -38,7 +38,7 @@ export async function openAgentLink(): Promise<AgentLink> {
       if (!owner) throw new Error("The practice account has no owner");
       await api.submitOwnerAction({ kind: "set-mode", mandateId: mandate, to: "Normal" }, owner.address);
       // The crash left the price flat at its low. The Agent only buys a price that rises.
-      await api.setScenarioApi("lift");
+      await api.setScenarioApi("practice");
     },
     async close(mandate) {
       const { returnedToOwner, bountyPaid } = await api.unwindAsStrangerApi(mandate);

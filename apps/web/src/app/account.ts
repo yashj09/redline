@@ -24,6 +24,8 @@ export type Status =
 export interface Account {
   readonly id: ContractId;
   readonly row: StrategyRow;
+  /** Second, third and so on among the agents that trade the same way, closed ones included. */
+  readonly nth: number;
   readonly status: Status;
   /** The owner has to decide something. */
   readonly needsYou: boolean;
@@ -77,7 +79,7 @@ function statusOf(row: StrategyRow, stoppedByAgent: boolean): Status {
 
 const CALM: ReadonlySet<Status> = new Set(["trading", "closing-only", "stopped", "closed"]);
 
-export function accountOf(row: StrategyRow, stoppedByAgent = false): Account {
+export function accountOf(row: StrategyRow, stoppedByAgent = false, nth = 1): Account {
   const status = statusOf(row, stoppedByAgent);
   const worth = cents(tokenAmountToNumber(row.equity));
   const result = cents(tokenAmountToNumber(row.pnl));
@@ -87,6 +89,7 @@ export function accountOf(row: StrategyRow, stoppedByAgent = false): Account {
   return {
     id: row.mandateId,
     row,
+    nth,
     status,
     // A loan guard keeps its bet in closing-only mode, so it never locks itself and would wait there for good.
     needsYou: !CALM.has(status) || (status === "closing-only" && row.strategyKind === GUARD),
@@ -118,6 +121,7 @@ export interface Accounts {
   readonly current: Account | null;
   /** Closed, but with a loan the owner still has to repay. */
   readonly owing: readonly Account[];
+  readonly all: readonly Account[];
 }
 
 export function accountsOf(
@@ -125,7 +129,10 @@ export function accountsOf(
   chosen: ContractId | null,
   stoppedByAgent: (id: ContractId) => boolean = () => false,
 ): Accounts {
-  const all = state.strategies.map((row) => accountOf(row, stoppedByAgent(row.mandateId)));
+  const all = state.strategies.map((row, i, rows) => {
+    const nth = rows.slice(0, i + 1).filter(({ strategyKind }) => strategyKind === row.strategyKind).length;
+    return accountOf(row, stoppedByAgent(row.mandateId), nth);
+  });
   const open = all.filter(({ status }) => status !== "closed");
   const busiest = [...open].sort(
     (a, b) => Number(b.row.agentRunning) - Number(a.row.agentRunning) || b.worth - a.worth,
@@ -139,5 +146,5 @@ export function accountsOf(
 
   const first = busiest.filter(({ id }) => id === current?.id);
   const drawn = [...new Set([...first, ...busiest])].slice(0, MOST_ON_HOME);
-  return { open, shown: open.filter((account) => drawn.includes(account)), current, owing };
+  return { open, shown: open.filter((account) => drawn.includes(account)), current, owing, all };
 }

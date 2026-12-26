@@ -2,9 +2,9 @@ import { stringifyWithBigInt } from "@redline/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startPractice, type Practice } from "../../../agent/src/practice.test-utils.js";
 import { handleApiRequest } from "../../../agent/src/router.js";
-import { accountCaption, homeTitle } from "./account-words";
+import { accountCaption, homeTitle, nameOf } from "./account-words";
 import { OwnerStore } from "./owner-store";
-import { rulesOf } from "./rules";
+import { NEW_DRAFT, rulesOf } from "./rules";
 
 const transport = vi.hoisted(() => ({
   agentFetch: vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(),
@@ -100,6 +100,33 @@ describe("setting up", () => {
     expect(await store.continueSetup()).toBe(true);
     expect(current().worth).toBe(30);
     expect(practice.engine.getState().strategies).toHaveLength(1);
+  });
+});
+
+describe("the setup after a reload", () => {
+  const reload = async () => {
+    store = new OwnerStore();
+    await until(() => view().state !== null);
+  };
+
+  it("keeps every number the owner had picked", async () => {
+    const picked = { limit: 35, deposit: 12.5, strategy: "breakout", brake: 1.25, fee: 0.2 };
+    store.setDraft(picked);
+    await reload();
+    expect(view().draft).toEqual({ ...NEW_DRAFT, ...picked });
+  });
+
+  it("starts from the usual numbers again once an agent has been set up", async () => {
+    store.setDraft({ limit: 35 });
+    expect(await store.startSetup()).toBe(true);
+    await reload();
+    expect(view().draft).toEqual(NEW_DRAFT);
+  });
+
+  it.each(["not json", "null", '{"limit":"35","deposit":null,"extra":1}'])("ignores a kept draft it cannot use: %s", async (raw) => {
+    sessionStorage.setItem("redline.draft", raw);
+    await reload();
+    expect(view().draft).toEqual(NEW_DRAFT);
   });
 });
 
@@ -281,6 +308,54 @@ describe("with two agents", () => {
     expect(view().edit).toBeNull();
     expect(await store.save(first!, rules)).toBe(true);
     expect(view().accounts.open.map(({ limit }) => limit)).toEqual([33, 20]);
+  });
+});
+
+describe("with two agents that follow the trend", () => {
+  beforeEach(async () => {
+    for (const deposit of [20, 15]) {
+      store.setDraft({ deposit });
+      expect(await store.startSetup()).toBe(true);
+    }
+  });
+
+  const close = async () => {
+    await store.silence();
+    await practice.pass(20);
+    await until(() => current().row.unwindable !== null);
+    expect(await store.closeAsPasserBy()).toBe(true);
+    expect(current().status).toBe("closed");
+  };
+
+  it("counts what the other one holds when the one it shows closes, and shows that one on Home", async () => {
+    const [first, second] = view().accounts.open;
+    expect(current().id).toBe(second!.id);
+    await close();
+    expect(homeTitle(view().accounts)).toEqual([expect.stringMatching(/^You have \$(19|20)\.\d\d\.$/), "Nothing needs you."]);
+    store.showOpen();
+    expect(current().id).toBe(first!.id);
+  });
+
+  it("still shows a closed one when it is the last", async () => {
+    await close();
+    store.showOpen();
+    await close();
+    store.showOpen();
+    expect(homeTitle(view().accounts)).toEqual(["Your agent is closed."]);
+  });
+
+  it("tells them apart by name, and keeps the names when one closes", async () => {
+    const names = () => view().accounts.all.map((account) => nameOf(account, view().options));
+    expect(names()).toEqual(["Follow the trend", "Follow the trend 2"]);
+    store.choose(view().accounts.open[0]!.id);
+    await close();
+    expect(names()).toEqual(["Follow the trend", "Follow the trend 2"]);
+  });
+
+  it("says a stopped one that still holds a trade needs the owner", async () => {
+    await until(() => current().inMarket > 0);
+    await store.stop();
+    expect(homeTitle(view().accounts)[1]).toBe("One needs you.");
   });
 });
 

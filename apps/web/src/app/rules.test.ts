@@ -1,6 +1,6 @@
 import { defaultTrendConfig, hasExecFeeReserveForOpen } from "@redline/core";
 import { describe, expect, it } from "vitest";
-import { changesBetween, depositProblem, draftFromWords, LEAST_TO_TRADE, limitsOf, NEW_DRAFT, readAmount, toTokens, TRADE_SIZE, type Rules } from "./rules";
+import { changesBetween, depositProblem, draftFromWords, feeProblem, FINER_RULES, LEAST_TO_TRADE, limitsOf, NEW_DRAFT, readAmount, readFinerRule, toTokens, TRADE_SIZE, type Rules } from "./rules";
 
 describe("the owner's rules as the contract takes them", () => {
   it("sets both size limits to the one line, and the agent's brake to one amount", () => {
@@ -57,7 +57,7 @@ it("shows the brake that would trip first when AI drafts two", () => {
   expect(draftFromWords(draft)).toMatchObject({ brake: 3.5, limit: 60, deposit: 35, days: 1, silence: 60 });
 });
 
-it.each([["20", 20], ["$12.5", 12.5], [".5", 0.5], ["7.", 7], ["", null], ["1,5", null], ["-3", null], ["1e3", null]])(
+it.each([["20", 20], ["$12.5", 12.5], [".5", 0.5], ["7.", 7], ["1,000", 1_000], ["$12,345,678.9", 12_345_678.9], ["", null], ["1,5", null], ["1,0000", null], ["10,00.5", null], ["-3", null], ["1e3", null]])(
   "reads %j as %j", (typed, amount) => expect(readAmount(typed)).toBe(amount),
 );
 
@@ -65,4 +65,18 @@ it("says how much the wallet has when a deposit is too big", () => {
   expect(depositProblem(60, 50)).toBe("Your wallet has $50.00. Put in that much or less.");
   expect(depositProblem(50, 50)).toBeNull();
   expect(depositProblem(60, null)).toBeNull();
+});
+
+it("keeps the thank-you fee below what goes in, so closing the account always leaves the owner something", () => {
+  expect(feeProblem(0.1, 20)).toBeNull();
+  expect(feeProblem(19.99, 20)).toBeNull();
+  expect(feeProblem(20, 20)).toBe("The $20.00 thank-you fee would take everything you put in. Make it less than $20.00.");
+  expect(feeProblem(1_500, 20)).toMatch(/^The \$1,500\.00 thank-you fee/);
+  expect(feeProblem(0.1, 0)).toBeNull();
+});
+
+it("says what the most is for a rule that goes past it", () => {
+  const brake = FINER_RULES.find(({ name }) => name === "brake")!;
+  expect(readFinerRule(brake, "2,000,000")).toBe("At most $1,000,000.");
+  expect(readFinerRule(brake, "1,000.5")).toBe(1_000.5);
 });

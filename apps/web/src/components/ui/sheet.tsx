@@ -6,8 +6,30 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
-function Sheet({ ...props }: SheetPrimitive.Root.Props) {
-  return <SheetPrimitive.Root data-slot="sheet" {...props} />
+/** The second half of a double click lands on a sheet that has only just opened. It must not close it or press anything. */
+const DOUBLE_CLICK_MS = 500
+const JustOpened = React.createContext<() => boolean>(() => false)
+
+function Sheet({ open = false, onOpenChange, ...props }: SheetPrimitive.Root.Props) {
+  const openedAt = React.useRef(Number.NEGATIVE_INFINITY)
+  React.useLayoutEffect(() => {
+    if (open) openedAt.current = performance.now()
+  }, [open])
+  const justOpened = React.useCallback(() => performance.now() - openedAt.current < DOUBLE_CLICK_MS, [])
+
+  return (
+    <JustOpened value={justOpened}>
+      <SheetPrimitive.Root
+        data-slot="sheet"
+        open={open}
+        onOpenChange={(next, details) => {
+          if (!next && details.reason === "outside-press" && justOpened()) details.cancel()
+          else onOpenChange?.(next, details)
+        }}
+        {...props}
+      />
+    </JustOpened>
+  )
 }
 
 function SheetTrigger({ ...props }: SheetPrimitive.Trigger.Props) {
@@ -64,6 +86,7 @@ function SheetContent({
   VariantProps<typeof sheetVariants> & {
     showCloseButton?: boolean
   }) {
+  const justOpened = React.use(JustOpened)
   return (
     <SheetPortal>
       <SheetOverlay />
@@ -71,6 +94,11 @@ function SheetContent({
         data-slot="sheet-content"
         data-side={side}
         className={cn(sheetVariants({ side }), className)}
+        onClickCapture={(event) => {
+          if (!justOpened()) return
+          event.preventDefault()
+          event.stopPropagation()
+        }}
         {...props}
       >
         {children}

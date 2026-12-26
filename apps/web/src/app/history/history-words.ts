@@ -36,6 +36,14 @@ export function heldBack(decision: DecisionView): Words {
   return { title: "Couldn\u2019t trade.", detail };
 }
 
+/** What kind of trade it was. Null for anything that did not go in. */
+export function makeUp({ intentKind, intentSide, fill, behind }: DecisionView): string | null {
+  if (intentKind !== "open" || !fill || behind === undefined) return null;
+  const amount = shortUsd(tokenAmountToNumber(fill.notional));
+  const bet = intentSide === "short" ? `a ${amount} bet on XLM falling` : `${amount} of XLM`;
+  return `A leveraged perpetual: ${bet}, with ${shortUsd(tokenAmountToNumber(behind))} behind it.`;
+}
+
 /** Who said no, and to what. */
 export function ruleCheck(decision: DecisionView, live: boolean): string {
   const { asked, verdictDetail, txStatus } = decision;
@@ -102,7 +110,7 @@ function mergeSteps(entries: readonly Entry[], entry: Entry): readonly Entry[] {
     return [...before, { ...entry, title: entry.title.replace("You put in", "You set it up with") }];
   }
   if (follows("You set it up", "You let it trade")) {
-    const amount = /\$[\d.]+\d/.exec(last!.title)?.[0];
+    const amount = /\$[\d.,]+\d/.exec(last!.title)?.[0];
     return [...before, { ...entry, detail: amount ? `${amount} in the account.` : entry.detail }];
   }
   if (follows("You ended it", "You took everything out")) return [...before, entry];

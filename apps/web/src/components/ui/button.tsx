@@ -3,7 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 cursor-pointer touch-manipulation items-center justify-center border-2 border-transparent text-base font-[650] tracking-[-0.01em] whitespace-nowrap transition-colors outline-none select-none focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-ring disabled:cursor-default disabled:text-muted-foreground aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 cursor-pointer touch-manipulation items-center justify-center border-2 border-transparent text-base font-[650] tracking-[-0.01em] whitespace-nowrap transition-colors select-none disabled:cursor-default disabled:text-muted-foreground aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -35,7 +35,7 @@ const buttonVariants = cva(
         bar: "min-h-14 w-full min-w-0 justify-center gap-0.5 border-0 px-4 py-2.5 text-(length:--read) leading-tight font-[680] tracking-[-0.02em] md:min-h-15 md:px-5.5 md:py-3.5",
         /** Inside, or next to, a line of text. The padding makes it easy to tap. */
         inline: "-my-2.5 h-auto border-0 px-0 py-2.5 text-[length:inherit] font-semibold tracking-[inherit]",
-        text: "h-11 border-0 px-0 text-[0.9375rem] font-normal",
+        text: "-mx-2 h-11 border-0 px-2 text-[0.9375rem] font-normal focus-visible:-outline-offset-5",
         icon: "size-11",
         "icon-xs": "size-8 [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-9",
