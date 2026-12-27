@@ -18,6 +18,8 @@ const buttonVariants = cva(
         destructive:
           "border-brake text-brake hover:bg-brake hover:text-brake-foreground disabled:border-border disabled:hover:bg-transparent",
         link: "text-primary underline-offset-4 hover:underline",
+        /** One of the keys along the bottom, or a quiet way to a detail. */
+        quiet: "font-normal text-muted-foreground underline-offset-4 hover:underline",
         /** The drill about the limit. */
         line: "border-line bg-line font-extrabold text-line-foreground hover:bg-line/85",
         /** The drill the page suggests next. */

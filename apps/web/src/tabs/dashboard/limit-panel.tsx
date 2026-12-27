@@ -33,7 +33,7 @@ export function LimitPanel() {
       note={
         ask.kind === "answered" && ask.answer.kind !== "unavailable" ? <span>ledger {ask.answer.ledger}<span className="max-xl:hidden"> · {ask.answer.elapsedMs} ms</span></span>
           : ask.kind !== "none" ? "Stellar testnet"
-            : live || own === ASKED_LIMIT ? "enforced by the contract" : "held by a practice contract"
+            : live ? "enforced by the contract" : "held by a practice contract"
       }
     >
       <PanelBody>
@@ -75,7 +75,8 @@ function Prompt() {
           aria-invalid={typed !== "" && problem !== null}
           inputMode="decimal"
           autoComplete="off"
-          className="px-0 pl-0.5! font-bold"
+          variant="amount"
+          className="px-0 pl-0.5!"
           value={typed}
           onChange={(event) => type(event.target.value)}
           onKeyDown={(event) => {

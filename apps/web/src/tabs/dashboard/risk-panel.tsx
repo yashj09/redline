@@ -1,6 +1,7 @@
 import type { Account } from "@/app/account";
 import { useOwner } from "@/app/context";
 import { fuseSeconds } from "@/app/fuse";
+import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { shortUsd, usd } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -48,12 +49,13 @@ export function RiskPanel() {
             <TableRow key={name} className="border-0">
               <TableCell className="py-1 pr-0">{name}</TableCell>
               <TableCell className="w-full py-1 pr-0 pl-4 max-sm:pl-3">
-                <span aria-hidden="true" className="block h-2.25 max-w-28 min-w-8 bg-trough">
-                  <span
-                    className={cn("block h-full", by === "agent" ? "bg-brake" : "bg-title")}
-                    style={{ width: `${Math.min(1, Math.max(0, share)) * 100}%` }}
-                  />
-                </span>
+                <Progress
+                  variant={by}
+                  size="row"
+                  aria-label={`${name}, share used`}
+                  value={Math.round(Math.min(1, Math.max(0, share)) * 1_000) / 10}
+                  className="max-w-28 min-w-8"
+                />
               </TableCell>
               <TableCell className="py-1 pr-0 pl-2 text-right">{value}</TableCell>
               <TableCell className={cn("py-1 text-right text-xs tracking-[0.05em] max-sm:pl-2.5 max-sm:tracking-normal", by === "agent" ? "text-brake" : "text-line")}>

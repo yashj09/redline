@@ -1,5 +1,6 @@
 import { usd } from "../lib/money";
 import { tokenAmountToNumber } from "../lib/units";
+import type { ContractId } from "../lib/wire";
 import type { Account } from "./account";
 import { xlm } from "./loan-words";
 import { cents } from "./rules";
@@ -98,11 +99,51 @@ export function offer(account: Account, chosen: Choice | null): Taking {
     amount,
     all: false,
     loan: null,
-    lead: amount === 0 ? "Nothing leaves yet." : inMarket > 0 ? `The open ${usd(inMarket)} trade stays open.` : "The agent carries on.",
+    lead: amount === 0 ? "Nothing leaves yet." : inMarket > 0 ? `The open ${usd(inMarket)} trade stays open.` : "The rest stays with the agent.",
     body: [
       inMarket > 0 ? `The ${usd(behind)} behind it can\u2019t leave until it is sold.` : "",
       lent > 0 ? `${usd(lent)} is lent out, and has to be called back first.` : "",
     ].filter(Boolean).join(" "),
-    confirm: [`The agent carries on with ${usd(cash - amount)}, under the same rules.`],
+    confirm: [`${usd(cash - amount)} stays with the agent, under the same rules.`],
   };
+}
+
+/** What closing it as a passer-by costs and does, one sentence each. */
+export function asPasserBy(account: Account): readonly string[] {
+  const { inMarket, fee } = account;
+  const { amount, confirm } = offer(account, "all");
+  return [
+    ...(inMarket > 0 ? [`First it sells the open ${usd(inMarket)} trade at the next signed price.`] : []),
+    `The ${usd(fee)} fee goes to the passer-by, a new testnet account this page makes for it. You don\u2019t get that back.`,
+    `About ${usd(Math.max(0, cents(amount - fee)))} goes to your wallet.`,
+    ...confirm.slice(inMarket > 0 ? 1 : 0),
+  ];
+}
+
+/** What the owner says yes to. It holds whatever the agent does meanwhile, or it does not happen. */
+export interface Deal {
+  readonly id: ContractId;
+  readonly choice: Choice;
+  /** Closing the account sells an open trade first. */
+  readonly sells: boolean;
+  readonly loan: Taking["loan"];
+}
+
+export function dealOf(account: Account, chosen: Choice | null): Deal {
+  const { all, amount, loan } = offer(account, chosen);
+  return { id: account.id, choice: all ? "all" : amount, sells: all && account.inMarket > 0, loan };
+}
+
+/** Why a deal can no longer happen the way it was agreed. Null while it can. */
+export function whyOff({ id, choice, sells, loan }: Deal, account: Account): string | null {
+  const { status, row, free, inMarket, lent } = account;
+  if (account.id !== id) return "This is another agent now.";
+  if (status === "closed") return "This account has closed. What was in it went to your wallet.";
+  if (choice !== "all") {
+    if (row.lifecycle === "Killed") return "The account is closing now, so a part of it can\u2019t leave by itself any more.";
+    if (choice <= free + 0.001) return null;
+    return `Only ${usd(free)} can leave now${inMarket > 0 ? ", because a trade is open" : lent > 0 ? ", because the rest is lent out" : ""}.`;
+  }
+  if (inMarket > 0 && !sells) return `It opened a ${usd(inMarket)} trade, so taking everything would sell that first.`;
+  return offer(account, "all").loan === loan ? null : "Closing the account would now do something else with its loan.";
 }

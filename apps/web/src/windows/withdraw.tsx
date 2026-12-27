@@ -4,7 +4,8 @@ import { useOwner } from "@/app/context";
 import type { Payout } from "@/app/owner-view";
 import { go } from "@/app/route";
 import { cents, readAmount } from "@/app/rules";
-import { cashIn, choiceOf, offer, type Choice } from "@/app/taking";
+import { cashIn, choiceOf, dealOf, offer, whyOff, type Choice, type Deal } from "@/app/taking";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldGroup } from "@/components/ui/field";
@@ -26,30 +27,44 @@ const DOUBLE_CLICK_MS = 700;
 export function Withdraw({ newest }: { readonly newest: Account }) {
   const { store, view } = useOwner();
   const { show } = useTerminal();
-  const { state, busy, waiting, payout } = view;
+  const { state, busy, waiting } = view;
+  const running = busy === "take";
   // The account empties step by step while it closes. The window keeps showing what the owner agreed to.
-  const agreed = useRef(newest);
-  if (busy !== "take" && newest.status !== "closed") agreed.current = newest;
-  const current = agreed.current;
-  const [chosen, setChosen] = useState<Choice | null>(null);
+  const held = useRef(newest);
+  if (!running && newest.status !== "closed") held.current = newest;
+  const current = held.current;
+  // The suggestion is made once. An agent that brakes or buys meanwhile must not turn a part into everything.
+  const [chosen, setChosen] = useState<Choice>(() => dealOf(newest, null).choice);
   const [typed, setTyped] = useState<string | null>(null);
-  const [step, setStep] = useState<"pick" | "agree">("pick");
+  /** Set while the owner is asked to agree to it. */
+  const [deal, setDeal] = useState<Deal | null>(null);
+  const [changed, setChanged] = useState<string | null>(null);
   const [done, setDone] = useState<Payout | null>(null);
+  const off = deal && !running ? whyOff(deal, newest) : null;
+  useEffect(() => {
+    if (!off) return;
+    setDeal(null);
+    setChanged(off);
+  }, [off]);
   if (done) return <Taken payout={done} />;
+  if (newest.status === "closed" && !running) return <Closed />;
 
   const { free, row } = current;
   const cash = cashIn(current);
   const { loan } = row.lending;
   const finishing = row.lifecycle === "Killed";
-  const taking = offer(current, chosen);
+  const taking = offer(current, deal?.choice ?? chosen);
   const { amount, all } = taking;
-  const running = busy === "take";
   const wallet = state?.owner ? shortAddress(state.owner.address) : "yours";
   const about = all && (current.inMarket > 0 || loan) ? "about " : "";
 
-  const take = async () => {
-    if (await (all ? store.takeAll() : store.take(amount))) setDone(store.getView().payout ?? payout);
-    else setStep("pick");
+  const pick = (choice: Choice) => {
+    setChosen(choice);
+    setChanged(null);
+  };
+  const take = async (agreed: Deal) => {
+    if (await store.take(agreed)) setDone(store.getView().payout);
+    else setDeal(null);
   };
   const typedAmount = typed === null ? amount : readAmount(typed);
   const problem =
@@ -59,7 +74,7 @@ export function Withdraw({ newest }: { readonly newest: Account }) {
           ? `${usd(free)} can leave while the ${current.inMarket > 0 ? "trade is open" : "rest is lent out"}. Take that${loan ? "" : ", or all of it"}.`
           : null;
 
-  if (step === "agree" || running) {
+  if (deal && !off) {
     return (
       <>
         <DialogHeader>
@@ -70,8 +85,8 @@ export function Withdraw({ newest }: { readonly newest: Account }) {
           {taking.confirm.map((line) => <li key={line} className="text-pretty">{line}</li>)}
         </ul>
         <DialogFooter>
-          {!running && <Button variant="secondary" size="lg" onClick={() => setStep("pick")}>Go back</Button>}
-          <Agree running={running} onClick={() => void take()}>
+          {!running && <Button variant="secondary" size="lg" onClick={() => setDeal(null)}>Go back</Button>}
+          <Agree running={running} busy={busy !== null} onClick={() => void take(deal)}>
             {running ? (waiting ?? "Sending it") : state?.owner?.kind === "wallet" ? "Confirm in your wallet" : `Take out ${about}${usd(amount)}`}
           </Agree>
         </DialogFooter>
@@ -86,28 +101,33 @@ export function Withdraw({ newest }: { readonly newest: Account }) {
           You have {usd(cash)}{loan && ", besides the loan"}. It can only go to your wallet, {wallet}.
         </DialogDescription>
       </DialogHeader>
+      {changed && (
+        <Alert variant="destructive">
+          <AlertTitle>It changed while you were deciding.</AlertTitle>
+          <AlertDescription>{changed} Nothing was sent.</AlertDescription>
+        </Alert>
+      )}
       {!finishing && (
         <FieldGroup>
           <AmountField
             id="withdraw-amount"
             label="Amount"
-            autoFocus
             value={typed ?? usd(amount).slice(1)}
             problem={problem}
             onChange={(text) => {
               setTyped(text);
               const next = readAmount(text);
-              if (next !== null) setChosen(choiceOf(next, current));
+              if (next !== null) pick(choiceOf(next, current));
             }}
             onBlur={() => { if (!problem) setTyped(null); }}
           >
             <InputGroupAddon align="inline-end">
               {free > 0 && !loan && (
-                <InputGroupButton variant={all ? "ghost" : "secondary"} onClick={() => { setTyped(null); setChosen(Math.min(10, Math.floor(free))); }}>
+                <InputGroupButton variant={all ? "ghost" : "secondary"} onClick={() => { setTyped(null); pick(Math.min(10, Math.floor(free))); }}>
                   Part
                 </InputGroupButton>
               )}
-              <InputGroupButton variant={all ? "default" : "secondary"} aria-pressed={all} onClick={() => { setTyped(null); setChosen(loan ? free : "all"); }}>
+              <InputGroupButton variant={all ? "default" : "secondary"} aria-pressed={all} onClick={() => { setTyped(null); pick(loan ? free : "all"); }}>
                 {loan ? "Most" : "All"}
               </InputGroupButton>
             </InputGroupAddon>
@@ -136,7 +156,7 @@ export function Withdraw({ newest }: { readonly newest: Account }) {
       <Failure tasks={["take"]} />
       <DialogFooter>
         <DialogClose render={<Button variant="secondary" size="lg" />}>Cancel</DialogClose>
-        <Button size="lg" disabled={(amount <= 0 && !finishing) || problem !== null || busy !== null} onClick={() => setStep("agree")}>
+        <Button size="lg" disabled={(amount <= 0 && !finishing) || problem !== null || busy !== null} onClick={() => { setChanged(null); setDeal(dealOf(current, chosen)); }}>
           {finishing ? "Finish taking it out" : amount > 0 ? `Take out ${about}${usd(amount)}` : "Pick an amount"}
         </Button>
       </DialogFooter>
@@ -144,15 +164,30 @@ export function Withdraw({ newest }: { readonly newest: Account }) {
   );
 }
 
+/** Someone else closed it while this window was open. */
+function Closed() {
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Withdraw</DialogTitle>
+        <DialogDescription>This account has closed. What was in it went to your wallet.</DialogDescription>
+      </DialogHeader>
+      <DialogFooter>
+        <DialogClose render={<Button size="lg" />}>Done</DialogClose>
+      </DialogFooter>
+    </>
+  );
+}
+
 /** Stands where the last button stood, so it does nothing until a double click is over. */
-function Agree({ running, children, onClick }: { readonly running: boolean; readonly children: React.ReactNode; readonly onClick: () => void }) {
+function Agree({ running, busy, children, onClick }: { readonly running: boolean; readonly busy: boolean; readonly children: React.ReactNode; readonly onClick: () => void }) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setReady(true), DOUBLE_CLICK_MS);
     return () => clearTimeout(timer);
   }, []);
   return (
-    <Button size="lg" aria-disabled={!ready} disabled={running} onClick={() => ready && onClick()}>
+    <Button size="lg" aria-disabled={!ready} disabled={busy} onClick={() => ready && onClick()}>
       {running && <Spinner data-icon="inline-start" />}
       {children}
     </Button>
@@ -190,7 +225,7 @@ function Taken({ payout: { amount, sold, left, closed, loan, tx } }: { readonly 
       <p className="text-figure text-gain">{usd(amount)}</p>
       <p className="text-pretty">
         {sold && "It sold the open trade first. "}
-        {closed ? "The account is closed and the agent has stopped. " : `${usd(left)} stays with the agent. It carries on under the same limit.`}
+        {closed ? "The account is closed and the agent has stopped. " : `${usd(left)} stays with the agent, under the same limit.`}
         {loan === "repaid" && "The loan is repaid, and the XLM behind it is in your wallet too."}
         {loan === "open" && "Its loan is still open. The XLM behind it comes back once you repay that."}
       </p>

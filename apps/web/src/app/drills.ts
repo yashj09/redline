@@ -41,6 +41,8 @@ export interface DrillState {
   readonly live: boolean;
   /** The account has closed, and left a loan for its owner to repay. */
   readonly owes: boolean;
+  /** The owner set this agent up. Starting over replaces the practice agent, which may be another one that still trades. */
+  readonly theirs: boolean;
   readonly asking: boolean;
   /** It has had a trade open, so an empty account means it is between two. */
   readonly traded: boolean;
@@ -55,7 +57,7 @@ const cannot = (label: string, why: string): Drill => ({ label, action: null, wh
 
 /** Which drills apply right now, and which one the page suggests next. */
 export function drillsFor(state: DrillState): { readonly drills: Drills; readonly lead: 0 | 1 | 2 | null } {
-  const { phase, busy, nobody, live, owes, asking, traded, refusedOnce, crashedOnce, closableIn } = state;
+  const { phase, busy, nobody, live, owes, theirs, asking, traded, refusedOnce, crashedOnce, closableIn } = state;
   const break_ = (why: string | null) => (why === null ? can("Break the limit", "break") : cannot("Break the limit", why));
   const crash = (why: string | null) => (why === null ? can("Crash the market", "crash") : cannot("Crash the market", why));
   const kill = (why: string | null) => (why === null ? can("Kill the agent", "kill") : cannot("Kill the agent", why));
@@ -101,11 +103,28 @@ export function drillsFor(state: DrillState): { readonly drills: Drills; readonl
         lead: 2,
       };
     case "closed": {
-      const next = owes ? can("Repay the loan", "loan") : live ? can("Set up a new agent", "setup") : busy ? cannot("Start over", "starting") : can("Start over", "start");
+      const next = owes ? can("Repay the loan", "loan") : live || theirs ? can("Set up a new agent", "setup") : busy ? cannot("Start over", "starting") : can("Start over", "start");
       return { drills: [break_("account closed"), crash("account closed"), next], lead: 2 };
     }
   }
 }
+
+/** States no drill leads to, or that a drill cannot lead out of. Then the page says what the agent needs, in place of the drills. */
+export const needsOwnerFirst = ({ status, needsYou }: Account): boolean =>
+  ["paused", "error", "expired", "ended"].includes(status) || (status === "closing-only" && needsYou);
+
+interface Showing {
+  readonly live: boolean;
+  /** The three buttons are there to be seen. */
+  readonly onScreen: boolean;
+}
+
+/** On testnet only the question to the contract has a key. The others move real test money. */
+export const hasKey = (place: number, live: boolean): boolean => !live || place === 0;
+
+/** What a drill's key does: what its button on screen would. */
+export const keyDrill = (place: 0 | 1 | 2, drills: Drills, { live, onScreen }: Showing): DrillAction | null =>
+  onScreen && hasKey(place, live) ? drills[place].action : null;
 
 export interface Headline {
   readonly text: string;
@@ -116,9 +135,12 @@ export interface Headline {
 
 const PITCH: Headline = { text: "The agent trades on its own. Over your limit,", strong: "a Stellar contract says no.", tone: "line" };
 
+const CALM: ReadonlySet<Phase> = new Set(["starting", "waiting", "trading"]);
+
 /** The one line under the ticker. It says what this is, and then what is happening to the money. */
 export function headlineFor(phase: Phase, account: Account | null, payout: Payout | null): Headline {
-  if (payout?.by === "passer-by" && (phase === "closed" || payout.id !== account?.id)) {
+  // The news stays while the page shows another agent, unless that one has news of its own.
+  if (payout?.by === "passer-by" && (payout.id === account?.id ? phase === "closed" : CALM.has(phase))) {
     return { text: `${usd(payout.amount)} came back to you.`, strong: `The passer-by got a ${usd(payout.fee)} fee.`, tone: "gain" };
   }
   if (!account) return PITCH;

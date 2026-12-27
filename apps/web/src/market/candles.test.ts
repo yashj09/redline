@@ -63,6 +63,35 @@ describe("joining real trades to the agent's prices", () => {
   });
 });
 
+describe("a computer that slept, with the agent's clock at 10x", () => {
+  const live = (seconds: number, price: number, scripted = false): Tick => ({ ...tick(seconds, price, scripted), session: true });
+  const HOUR = 3_600;
+
+  it("keeps everything the agent saw since the page opened, however long the hole", () => {
+    const own = built(live(0, 0.115), live(60, 0.13, true), live(5 * HOUR, 0.14, true));
+    const joined = join(flat(30, 0.115), own);
+    expect(joined).toHaveLength(33);
+    expect(joined.slice(-3).map(({ close }) => close)).toEqual([0.115, 0.13, 0.14]);
+  });
+
+  it("still drops what it saw days before the page opened", () => {
+    const own = addEarlier(built(live(0, 0.115), live(2 * HOUR, 0.12)), [tick(-5 * 86_400, 0.095, true)]);
+    expect(own).toHaveLength(3);
+    expect(join(flat(30, 0.115), own)).toHaveLength(32);
+  });
+
+  it("draws no trade on a candle the agent did not see", () => {
+    const at = (seconds: number) => ({ at: T + seconds, side: "buy", opens: true, amount: 10 }) as const;
+    const candles = join(flat(30, 0.115), built(live(0, 0.13, true), live(60, 0.14, true), live(HOUR, 0.12)));
+    const { marks, candles: drawn, entryIndex } = viewOf(
+      { candles, marks: [at(-600), at(30), at(1_800), at(HOUR + 90)], entry: { at: T - 600, price: 0.13 } }, 900,
+    );
+    // One before the agent's prices, and one inside the hole, have no candle of their own.
+    expect(marks.map((mark) => [mark.at - T, drawn[mark.index]!.at - T])).toEqual([[30, 0], [HOUR + 90, HOUR]]);
+    expect(drawn[entryIndex!]!.at).toBe(T);
+  });
+});
+
 it("reads Horizon's rows oldest first, and leaves out one that is not a price", () => {
   const row = (minute: number, close: string) => ({ timestamp: String((T + minute * 60) * 1_000), open: "0.1", high: "0.2", low: "0.1", close });
   expect(parseCandles({ _embedded: { records: [row(2, "0.12"), row(1, "NaN"), row(0, "0.11")] } }).map(({ at, close }) => [at - T, close]))

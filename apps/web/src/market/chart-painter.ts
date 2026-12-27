@@ -1,4 +1,5 @@
 import { clockTime } from "../lib/time";
+import type { Candle } from "./candles";
 import { AXIS, pricesIn, scaleOf, viewOf, type ChartData, type Range, type View } from "./chart-layout";
 
 /** The chart draws on a canvas, so it reads its colours from the theme once. */
@@ -41,11 +42,13 @@ export class ChartPainter {
   private range: Range | null = null;
   private price: number | null = null;
   private pointer: Pointer | null = null;
+  private read: Candle | null = null;
   private size = { width: 0, height: 0 };
   private frame = 0;
   private readonly calm = matchMedia("(prefers-reduced-motion: reduce)");
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  /** `onRead` hears which candle the pointer is on, also when the candles move and the pointer does not. */
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly onRead: (candle: Candle | null) => void) {
     this.context = canvas.getContext("2d")!;
     this.inks = readInks(canvas);
   }
@@ -73,25 +76,30 @@ export class ChartPainter {
     this.soon();
   }
 
-  /** Returns the candle under the pointer, by its place among those in view. */
-  point(pointer: Pointer | null): number | null {
+  point(pointer: Pointer | null): void {
     this.pointer = pointer;
     this.soon();
-    if (!pointer || !this.view || this.view.candles.length === 0) return null;
-    const { index } = scaleOf(this.view.range, this.view, this.size.width, this.size.height);
-    return Math.min(this.view.candles.length - 1, Math.max(0, index(pointer.x)));
   }
 
-  /** Where a candle is, for someone who moves along them with the keyboard. */
-  placeOf(index: number): Pointer | null {
-    if (!this.view || !this.range) return null;
+  /** Moves the pointer along the candles, for someone at the keyboard. */
+  walk(step: number): void {
+    if (!this.view || !this.range || this.view.candles.length === 0) return;
     const { x, y } = scaleOf(this.range, this.view, this.size.width, this.size.height);
-    const candle = this.view.candles[index];
-    return candle ? { x: x(index), y: y(candle.close) } : null;
+    const last = this.view.candles.length - 1;
+    const index = Math.min(last, Math.max(0, (this.indexUnder(this.view, this.range) ?? last + 1) + step));
+    this.point({ x: x(index), y: y(this.view.candles[index]!.close) });
   }
 
-  get candles(): View["candles"] {
-    return this.view?.candles ?? [];
+  private indexUnder(view: View, range: Range): number | null {
+    if (!this.pointer || view.candles.length === 0) return null;
+    const { index } = scaleOf(range, view, this.size.width, this.size.height);
+    return Math.min(view.candles.length - 1, Math.max(0, index(this.pointer.x)));
+  }
+
+  private tell(candle: Candle | null): void {
+    if (candle === this.read) return;
+    this.read = candle;
+    this.onRead(candle);
   }
 
   stop(): void {
@@ -125,6 +133,8 @@ export class ChartPainter {
     this.range = this.range ? { low: ease(this.range.low, target.low), high: ease(this.range.high, target.high) } : target;
     this.price = latest === null ? null : this.price === null ? latest : ease(this.price, latest);
     this.draw(this.view, this.range, this.price);
+    const under = this.indexUnder(this.view, this.range);
+    this.tell(under === null ? null : candles[under]!);
     return this.range.low !== target.low || this.range.high !== target.high || this.price !== latest;
   }
 
@@ -225,16 +235,18 @@ export class ChartPainter {
     const { pointer, inks, context: pen, size: { width, height } } = this;
     if (!pointer) return;
     const { candles } = view;
-    const { x, floor, right, price, index } = scaleOf(range, view, width, height);
-    const at = Math.min(candles.length - 1, Math.max(0, index(pointer.x)));
-    const candle = candles[at];
-    if (!candle || pointer.y > floor) return;
+    const { x, floor, right, price } = scaleOf(range, view, width, height);
+    const at = this.indexUnder(view, range);
+    const candle = at === null ? null : candles[at];
+    if (at === null || !candle || pointer.y > floor) return;
     line(x(at), 0, x(at), floor, inks.text, [3, 3]);
     line(0, pointer.y, right, pointer.y, inks.text, [3, 3]);
     pen.fillStyle = inks.strong;
     pen.fillRect(right + 2, pointer.y - 11, AXIS.right - 4, 22);
     words(price(pointer.y).toFixed(5), right + 10, pointer.y + 0.5, inks.on, "left", FONT_STRONG);
     const place = Math.min(right - 24, Math.max(24, x(at)));
+    // The words above left their own dark ink behind.
+    pen.fillStyle = inks.strong;
     pen.fillRect(place - 24, height - 23, 48, 21);
     words(clockTime(candle.at), place, height - 12, inks.on, "center", FONT_STRONG);
   }

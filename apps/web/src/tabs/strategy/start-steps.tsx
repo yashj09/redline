@@ -58,7 +58,9 @@ export function StartSteps({ run }: { readonly run: SetupRun }) {
       {failure && (
         <>
           <Alert variant="destructive">
-            <AlertTitle>{step ? `\u201c${words[step]}\u201d didn\u2019t go through.` : "One step didn\u2019t go through."}</AlertTitle>
+            <AlertTitle>
+              {step ? `\u201c${words[step]}\u201d` : "One step"} {view.failure?.unknown ? "got no answer." : "didn\u2019t go through."}
+            </AlertTitle>
             <AlertDescription>{failure}</AlertDescription>
           </Alert>
           {step === "deposit" && (

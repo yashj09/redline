@@ -4,6 +4,7 @@ import { nameOf, waitsForOwner } from "./account-words";
 import { OwnerStore } from "./owner-store";
 import { NEW_DRAFT, rulesOf } from "./rules";
 import { connect } from "./store.test-utils";
+import { dealOf } from "./taking";
 
 const transport = vi.hoisted(() => ({
   agentFetch: vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(),
@@ -164,7 +165,7 @@ describe("taking money out", () => {
 
   it("takes a part and leaves the trade open", async () => {
     const { worth } = current();
-    expect(await store.take(10)).toBe(true);
+    expect(await store.take(dealOf(current(), 10))).toBe(true);
     expect(view().payout).toMatchObject({ amount: 10, left: expect.closeTo(worth - 10, 1), sold: false });
     expect(current()).toMatchObject({ inMarket: 10, status: "trading" });
   });
@@ -172,7 +173,7 @@ describe("taking money out", () => {
   it("waits out a fresh trade's lock, then closes the account for the amount that arrived", async () => {
     const before = practice.ownerBalance();
     let finished: boolean | null = null;
-    void store.takeAll().then((ok) => { finished = ok; });
+    void store.take(dealOf(current(), "all")).then((ok) => { finished = ok; });
     while (finished === null) {
       await practice.pass(5);
       await settle();
@@ -186,6 +187,45 @@ describe("taking money out", () => {
   });
 });
 
+describe("an agent that changes while its owner decides", () => {
+  const MONEY = ["withdraw", "kill", "unwind"];
+  const moved = () => page.sent.filter((kind) => MONEY.includes(kind));
+
+  it("never closes the account of an owner who agreed to a part", async () => {
+    await trading();
+    const part = dealOf(current(), 10);
+    await practice.post("/api/owner/actions", { kind: "kill", mandateId: current().id });
+    page.sent.length = 0;
+    expect(await store.take(part)).toBe(false);
+    expect(moved()).toEqual([]);
+    expect(view().failure!.text).toMatch(/a part/);
+    expect(view().payout).toBeNull();
+  });
+
+  it("takes the part that was agreed after the agent locked itself", async () => {
+    await trading();
+    const part = dealOf(current(), 10);
+    await store.crash();
+    await until(() => current().status === "locked");
+    page.sent.length = 0;
+    expect(await store.take(part)).toBe(true);
+    expect(moved()).toEqual(["withdraw"]);
+    expect(view().payout).toMatchObject({ amount: 10, closed: false });
+  });
+
+  it("does not sell a trade that opened after the owner agreed to close an idle account", async () => {
+    expect(await store.startSetup()).toBe(true);
+    const all = dealOf(current(), null);
+    expect(all).toMatchObject({ choice: "all", sells: false });
+    await until(() => current().inMarket === 10);
+    page.sent.length = 0;
+    expect(await store.take(all)).toBe(false);
+    expect(moved()).toEqual([]);
+    expect(view().failure!.text).toMatch(/opened a \$10\.00 trade/);
+    expect(current().status).toBe("trading");
+  });
+});
+
 describe("closing it in two signatures", () => {
   beforeEach(async () => {
     await trading();
@@ -194,21 +234,57 @@ describe("closing it in two signatures", () => {
 
   it("says the agent is stopped for good when only the first one is given, and finishes later", async () => {
     page.fault = { kind: "unwind", when: "before", error: "The user rejected this request." };
-    expect(await store.takeAll()).toBe(false);
+    expect(await store.take(dealOf(current(), "all"))).toBe(false);
     expect(view().failure!.text).toMatch(/stopped for good.*still in the account.*didn\u2019t approve/);
     expect(view().failure!.text).not.toMatch(/nothing was sent/);
     expect(current()).toMatchObject({ status: "ended", needsYou: true });
 
-    expect(await store.takeAll()).toBe(true);
+    expect(await store.take(dealOf(current(), "all"))).toBe(true);
     expect(page.sent.filter((kind) => kind === "kill")).toHaveLength(1);
     expect(view().payout).toMatchObject({ closed: true, sold: true });
   });
 
   it("says nothing was sent when the first one is refused", async () => {
     page.fault = { kind: "kill", when: "before", error: "The user rejected this request." };
-    expect(await store.takeAll()).toBe(false);
+    expect(await store.take(dealOf(current(), "all"))).toBe(false);
     expect(view().failure!.text).toMatch(/nothing was sent/);
     expect(current().status).toBe("trading");
+  });
+});
+
+describe("the result", () => {
+  beforeEach(trading);
+
+  it("keeps the loss from before a restart, on the ticker and on the curve", async () => {
+    await store.crash();
+    await until(() => current().status === "locked");
+    const lost = current().result;
+    expect(lost).toBeLessThan(-0.5);
+    expect(await store.again()).toBe(true);
+    expect(current().result).toBeCloseTo(lost, 1);
+    expect(current().lost).toBeLessThan(0.1);
+    await practice.pass(30);
+    const { samples } = view();
+    expect(samples.at(-1)!.result).toBeCloseTo(current().result, 2);
+    const results = samples.map(({ result }) => result);
+    const jumps = results.slice(1).map((result, i) => result - results[i]!);
+    expect(Math.max(...jumps)).toBeLessThan(0.3);
+    expect(current().since).toBe("opened");
+  });
+
+  it("does not count money the owner moved", async () => {
+    const before = current().result;
+    expect(await store.take(dealOf(current(), 5))).toBe(true);
+    expect(await store.add(5)).toBe(true);
+    expect(current().result).toBeCloseTo(before, 1);
+  });
+
+  it("puts the brake where the loss since the last restart will meet it", async () => {
+    await store.crash();
+    await until(() => current().status === "locked");
+    await store.again();
+    const { result, lost, brakeSetAt, brakesAt } = current();
+    expect(brakesAt).toBeCloseTo(result + lost - brakeSetAt, 1);
   });
 });
 
@@ -257,7 +333,7 @@ describe("with two agents", () => {
     await enrich(second!);
     await practice.pass(5);
     expect(current().id).toBe(first);
-    await store.take(5);
+    await store.take(dealOf(current(), 5));
     expect(view().accounts.open.map(({ worth }) => worth)).toEqual([10, 25]);
   });
 

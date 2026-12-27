@@ -8,12 +8,14 @@ export interface Candle {
   readonly close: number;
   /** A script moved this price. */
   readonly scripted: boolean;
+  /** The agent saw it while this page was open. */
+  readonly session?: true;
+  /** Real trades from before the agent's own prices. The agent never traded on it. */
+  readonly borrowed?: true;
 }
 
-export interface Tick {
-  readonly at: number;
+export interface Tick extends Pick<Candle, "at" | "scripted" | "session"> {
   readonly price: number;
-  readonly scripted: boolean;
 }
 
 const MINUTE = 60;
@@ -24,8 +26,8 @@ const SAME_PRICE = 0.005;
 
 export const minuteOf = (at: number): number => Math.floor(at / MINUTE) * MINUTE;
 
-const opened = ({ at, price, scripted }: Tick): Candle =>
-  ({ at: minuteOf(at), open: price, high: price, low: price, close: price, scripted });
+const opened = ({ at, price, scripted, session }: Tick): Candle =>
+  ({ at: minuteOf(at), open: price, high: price, low: price, close: price, scripted, ...(session && { session }) });
 
 /** Adds the agent's next price. A script that starts mid-minute starts a candle of its own. */
 export function addTick(candles: readonly Candle[], tick: Tick): readonly Candle[] {
@@ -48,9 +50,12 @@ export function addEarlier(candles: readonly Candle[], ticks: readonly Tick[]): 
   return earlier.length === 0 ? candles : [...earlier, ...candles];
 }
 
-/** An agent that was off for a while left a hole, which real trades fill better than what it saw days ago. */
+/**
+ * An agent that was off for a while left a hole, which real trades fill better than what it saw days ago. A hole in what
+ * it saw since this page opened is only a computer that slept, and what came before it still belongs to the story.
+ */
 function sinceLastGap(candles: readonly Candle[]): readonly Candle[] {
-  const start = candles.findLastIndex(({ at }, i) => i > 0 && at - candles[i - 1]!.at > LONGEST_GAP);
+  const start = candles.findLastIndex(({ at }, i) => i > 0 && !candles[i - 1]!.session && at - candles[i - 1]!.at > LONGEST_GAP);
   return start < 0 ? candles : candles.slice(start);
 }
 
@@ -62,7 +67,7 @@ export function join(history: readonly Candle[], seen: readonly Candle[]): reado
   const own = sinceLastGap(seen);
   const first = own[0];
   if (!first) return history;
-  const before = history.filter(({ at }) => at < first.at);
+  const before = history.filter(({ at }) => at < first.at).map((candle): Candle => ({ ...candle, borrowed: true }));
   const last = before.at(-1);
   if (!last) return own;
   const shift = first.open / last.close;

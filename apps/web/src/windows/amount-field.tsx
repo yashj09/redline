@@ -10,7 +10,6 @@ interface AmountFieldProps {
   readonly help?: React.ReactNode;
   readonly problem?: string | null;
   readonly disabled?: boolean;
-  readonly autoFocus?: boolean;
   readonly children?: React.ReactNode;
   readonly onChange: (typed: string) => void;
   readonly onBlur?: () => void;
@@ -18,7 +17,7 @@ interface AmountFieldProps {
 
 /** An amount of money, with what it means below it. */
 export function AmountField({
-  id, label, value, before = "$", after, help, problem = null, disabled = false, autoFocus = false, children, onChange, onBlur,
+  id, label, value, before = "$", after, help, problem = null, disabled = false, children, onChange, onBlur,
 }: AmountFieldProps) {
   return (
     <Field data-invalid={problem !== null} data-disabled={disabled}>
@@ -31,10 +30,9 @@ export function AmountField({
         )}
         <InputGroupInput
           id={id}
-          className="font-bold"
+          variant="amount"
           inputMode="decimal"
           autoComplete="off"
-          autoFocus={autoFocus}
           value={value}
           disabled={disabled}
           aria-invalid={problem !== null}

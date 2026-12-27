@@ -279,7 +279,7 @@ function ReviewPanel({ form: { rules, before, ready }, account }: PartProps) {
                 ? restarts ? "Its brake counts from the money it has when it starts." : "The agent keeps trading. An open trade stays open."
                 : `${draft.deposit > 0 ? "4 steps: make contract, deposit," : "3 steps: make contract,"} allow trading, start.`}
             </p>
-            <Failure tasks={["save", "setup", "connect-demo"]} />
+            <Failure tasks={["save", "setup", "connect-demo", "connect-wallet"]} />
             {!account && meta?.ai.enabled && <p><WordsDialog /></p>}
           </>
         )}

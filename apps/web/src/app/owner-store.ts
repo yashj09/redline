@@ -22,14 +22,18 @@ import type { ContractAnswer } from "@/lib/contract-check";
 import type { Account } from "./account";
 import { ASKED_LIMIT, NO_ASK } from "./ask";
 import { AgentFeed } from "./agent-feed";
-import { MoneyStillInside, plainError } from "./errors";
+import { mayHaveLanded, MoneyStillInside, NoLongerAgreed, plainError } from "./errors";
 import { cents, changesBetween, ledgersIn, limitsOf, NEW_DRAFT, rulesOf, toTokens, type Draft, type Rules } from "./rules";
 import { keepDraft } from "./kept";
 import { newView, type Edit, type OwnerView, type Payout, type Task } from "./owner-view";
 import { newRun, nextStep, type SetupStep } from "./setup-run";
-import { cashIn, offer } from "./taking";
+import { cashIn, offer, whyOff, type Deal } from "./taking";
 
 const LOCK_POLL_MS = 1_000;
+/** Doing one of these twice costs money. Setting up looks at what has landed before each step, so it is not one of them. */
+const MOVES_MONEY: ReadonlySet<Task> = new Set<Task>([
+  "add", "take", "passer-by", "too-much", "recall", "open-loan", "close-loan", "adopt-loan", "refinance",
+]);
 
 type AskContract = (notional: bigint) => Promise<ContractAnswer>;
 
@@ -105,6 +109,9 @@ export class OwnerStore {
     this.set({ edit: null, failure: null, loanTx: null });
     this.feed.choose(id);
   };
+
+  /** Once the owner has put away the window that said it. */
+  dropFailure = (): void => this.set({ failure: null });
 
   /** Home is for agents that still hold money. A closed one gives way to one that does. */
   showOpen = (): void => {
@@ -190,26 +197,14 @@ export class OwnerStore {
     this.run("add", () =>
       this.asOwner({ kind: "deposit", mandateId: this.current.id, amount: toTokens(amount).toString() }));
 
-  take = (amount: number) =>
+  /** Does what the owner agreed to, or nothing at all when the agent has changed too much for that. */
+  take = (deal: Deal) =>
     this.run("take", async () => {
-      const { current } = this;
-      const { id } = current;
-      const tx = await this.asOwner({ kind: "withdraw", mandateId: id, amount: toTokens(amount).toString() });
-      const left = cents(cashIn(current) - amount);
-      this.set({ payout: { id, amount, by: "owner", fee: 0, sold: false, left, closed: false, loan: null, tx } });
-    });
-
-  /** Closes the account. A fresh trade cannot be sold for 30 seconds, so this waits for it and then finishes. */
-  takeAll = () =>
-    this.run("take", async () => {
-      const { current } = this;
-      const { id, inMarket } = current;
-      const before = await this.walletBalance();
-      this.set({ waiting: inMarket > 0 ? "Selling the trade" : "Closing the account" });
-      const tx = await this.closeAccount(id);
-      const after = await this.walletBalance();
-      const amount = before !== null && after !== null ? cents(after - before) : offer(current, "all").amount;
-      this.set({ payout: { id, amount, by: "owner", fee: 0, sold: inMarket > 0, ...(await this.closed(current)), tx } });
+      await this.feed.refresh();
+      const account = this.accountOf(deal.id);
+      const why = whyOff(deal, account);
+      if (why) throw new NoLongerAgreed(why);
+      await (deal.choice === "all" ? this.takeAll(account) : this.takePart(account, deal.choice));
     });
 
   crash = () => {
@@ -262,6 +257,25 @@ export class OwnerStore {
 
   private loan(task: Task, action: OwnerActionPayload): Promise<boolean> {
     return this.run(task, async () => this.set({ loanTx: await this.asOwner(action) }));
+  }
+
+  private async takePart(account: Account, amount: number): Promise<void> {
+    const { id } = account;
+    const tx = await this.asOwner({ kind: "withdraw", mandateId: id, amount: toTokens(amount).toString() });
+    const left = cents(cashIn(account) - amount);
+    this.set({ payout: { id, amount, by: "owner", fee: 0, sold: false, left, closed: false, loan: null, tx } });
+  }
+
+  /** Closes the account. A fresh trade cannot be sold for 30 seconds, so this waits for it and then finishes. */
+  private async takeAll(account: Account): Promise<void> {
+    const { id, inMarket } = account;
+    const before = await this.walletBalance();
+    this.set({ waiting: inMarket > 0 ? "Selling the trade" : "Closing the account" });
+    const tx = await this.closeAccount(id);
+    // The money has left by now, so a page that cannot read the wallet still says so.
+    const after = await this.walletBalance().catch(() => null);
+    const amount = before !== null && after !== null ? cents(after - before) : offer(account, "all").amount;
+    this.set({ payout: { id, amount, by: "owner", fee: 0, sold: inMarket > 0, ...(await this.closed(account)), tx } });
   }
 
   private isAsking(id: number): boolean {
@@ -398,9 +412,10 @@ export class OwnerStore {
       await this.feed.refresh();
       return true;
     } catch (error) {
-      const text = this.explain(error);
+      const sent = MOVES_MONEY.has(task);
+      const text = this.explain(error, sent);
       const { setup } = this.view;
-      this.set({ failure: { task, text }, setup: task === "setup" && setup ? { ...setup, failure: text } : setup });
+      this.set({ failure: { task, text, unknown: mayHaveLanded(error, sent) }, setup: task === "setup" && setup ? { ...setup, failure: text } : setup });
       await this.feed.refresh().catch(() => undefined);
       return false;
     } finally {
@@ -409,9 +424,9 @@ export class OwnerStore {
     }
   }
 
-  private explain(error: unknown): string {
+  private explain(error: unknown, sent = false): string {
     const wallet = this.view.meta?.ownerUsdcBalance ?? null;
-    return plainError(error, { live: this.live, wallet: wallet === null ? null : tokenAmountToNumber(wallet) });
+    return plainError(error, { live: this.live, sent, wallet: wallet === null ? null : tokenAmountToNumber(wallet) });
   }
 
   private set(change: Partial<OwnerView>): void {

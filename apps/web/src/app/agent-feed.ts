@@ -16,13 +16,16 @@ import {
 } from "@/lib/wire";
 import { accountsOf } from "./account";
 import { keepAgent, lastAgent } from "./kept";
-import { append, EMPTY_LOG, explained, logOf, stoppedItself, type AgentLog } from "./agent-log";
+import { append, explained, logOf, stoppedItself } from "./agent-log";
+import { EMPTY_LOG, type AgentLog } from "./log";
 import { thoughtOf } from "./agent-numbers";
 import { backlog, decisionLines, ownerLine, priceLine, write, type LogLine } from "./log-lines";
 import { addEarlier, addTick, type Candle } from "../market/candles";
 import { EMPTY_FEED, type Feed, type Sample } from "./owner-view";
 
 const HISTORY_LIMIT = 500;
+/** Every trade and refusal, for the totals. Weeks of them. */
+const ACTED_LIMIT = 5_000;
 const MOST_SAMPLES = 1_200;
 /** Agent seconds between two lines about what it is thinking, at each clock speed. */
 const THOUGHT_EVERY = { practice: 120, live: 60 };
@@ -116,7 +119,7 @@ export class AgentFeed {
     this.missed.set(id, missed);
     try {
       const [acted, recent] = await Promise.all([
-        fetchDecisions(id, { limit: HISTORY_LIMIT, acted: true }),
+        fetchDecisions(id, { limit: ACTED_LIMIT, acted: true }),
         fetchDecisions(id, { limit: HISTORY_LIMIT }),
       ]);
       const seen = new Set([...acted, ...recent].map((decision) => decision.id));
@@ -142,12 +145,12 @@ export class AgentFeed {
       for (const [id, watched] of this.watched) this.watched.set(id, { ...watched, lines: write(watched.lines, [line]) });
     }
     this.scenario = scenario;
-    return addTick(this.feed.prices, { at: feed.observedAt, price: price18ToNumber(feed.price), scripted: scenario !== null });
+    return addTick(this.feed.prices, { at: feed.observedAt, price: price18ToNumber(feed.price), scripted: scenario !== null, session: true });
   }
 
   /** Reads what changed in one agent's row: a check-in, its result, or a transaction of the owner's. */
   private watch(row: StrategyRow, { now, txs }: ConsoleState): void {
-    const { mandateId: id, heartbeat, agentRunning, pnl, lifecycle } = row;
+    const { mandateId: id, heartbeat, agentRunning, totalPnl, lifecycle } = row;
     const known = this.watched.get(id);
     const before = known ?? UNWATCHED;
     const own = txs.filter(({ mandateId }) => mandateId === id).flatMap((tx) => ownerLine(tx) ?? []).reverse();
@@ -157,7 +160,7 @@ export class AgentFeed {
     const checkedIn: LogLine[] = heartbeat.lastLedger > before.checkIn && before.checkIn > 0 && agentRunning
       ? [{ id: `beat-${heartbeat.lastLedger}`, at: now, tag: "BEAT", text: this.live ? "check-in accepted" : "practice check-in accepted" }]
       : [];
-    const result = tokenAmountToNumber(pnl);
+    const result = tokenAmountToNumber(totalPnl);
     const last = before.samples.at(-1);
     const samples = lifecycle === "Unwound" || last?.at === now ? before.samples : thinned([...before.samples, { at: now, result }]);
     this.watched.set(id, {
@@ -192,7 +195,7 @@ export class AgentFeed {
   /** What an agent did before this page was open. */
   private recall(id: ContractId, acted: readonly DecisionView[], recent: readonly DecisionView[]): void {
     const before = this.watched.get(id) ?? UNWATCHED;
-    const old = backlog([...acted].reverse(), this.feed.state?.txs ?? [], id, this.live);
+    const old = backlog(acted.slice(0, HISTORY_LIMIT).reverse(), this.feed.state?.txs ?? [], id, this.live);
     this.watched.set(id, { ...before, latest: before.latest ?? recent[0] ?? null, lines: write(old, before.lines) });
     const ticks = [...recent].reverse().map(({ at, price, source }) => ({ at, price: price18ToNumber(price), scripted: source === "scenario" }));
     this.feed = { ...this.feed, prices: addEarlier(this.feed.prices, ticks) };

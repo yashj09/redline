@@ -14,7 +14,7 @@ import { AmountField } from "./amount-field";
 
 export function AddMoney({ account }: { readonly account: Account }) {
   const { store, view, live, wallet } = useOwner();
-  const { show } = useTerminal();
+  const { close } = useTerminal();
   const { worth } = account;
   const [typed, setTyped] = useState(() => Math.min(NEW_DRAFT.deposit, wallet ?? NEW_DRAFT.deposit).toFixed(2));
   const amount = readAmount(typed);
@@ -27,7 +27,7 @@ export function AddMoney({ account }: { readonly account: Account }) {
       className="contents"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (ready && !view.busy && (await store.add(amount))) show(null);
+        if (ready && !view.busy && (await store.add(amount))) close("add");
       }}
     >
       <DialogHeader>
@@ -40,7 +40,6 @@ export function AddMoney({ account }: { readonly account: Account }) {
         <AmountField
           id="add-amount"
           label="Amount"
-          autoFocus
           value={typed}
           problem={problem}
           disabled={adding}
@@ -50,7 +49,7 @@ export function AddMoney({ account }: { readonly account: Account }) {
       </FieldGroup>
       <Failure tasks={["add"]} />
       <DialogFooter>
-        <DialogClose render={<Button variant="secondary" size="lg" />}>Cancel</DialogClose>
+        <DialogClose disabled={adding} render={<Button variant="secondary" size="lg" />}>Cancel</DialogClose>
         <Button type="submit" size="lg" disabled={!ready || view.busy !== null}>
           {adding && <Spinner data-icon="inline-start" />}
           {ready ? `Put in ${usd(amount)}` : "Pick an amount"}

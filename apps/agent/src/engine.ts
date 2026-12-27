@@ -269,6 +269,12 @@ function formatIntentLabel(intent: Intent): string {
   }
 }
 
+/** The page adds these up, so it asks for all of them. Deciding to do nothing is far more common, and stays at 500. */
+const MOST_ACTED = 5_000;
+
+const pnlSinceArmed = ({ armedAtEquity }: MandateConfigRecord, equity: TokenAmount): TokenAmount =>
+  parseTokenAmount(armedAtEquity === null ? 0n : equity - armedAtEquity);
+
 function computeStrategyHealth(
   mode: Mode,
   lifecycle: Lifecycle,
@@ -868,10 +874,7 @@ export class AgentEngine {
       const { mode, lifecycle } = entry.mandate;
       const equity = this.equityOf(entry);
       const usage = this.measureUsage(entry, equity);
-      const pnl =
-        entry.config.armedAtEquity !== null
-          ? parseTokenAmount(equity - entry.config.armedAtEquity)
-          : parseTokenAmount(0n);
+      const pnl = pnlSinceArmed(entry.config, equity);
 
       const firstPos = entry.positions[0] ?? null;
       const position: PositionRow | null = firstPos
@@ -906,6 +909,8 @@ export class AgentEngine {
         unwindable: entry.unwindable,
         equity,
         pnl,
+        totalPnl: parseTokenAmount(entry.config.earlierPnl + pnl),
+        totalIsWhole: entry.config.totalIsWhole,
         withdrawable: withdrawableNow(lifecycle, entry.idleBalance, entry.positions),
         position,
         health,
@@ -1015,7 +1020,7 @@ export class AgentEngine {
 
   /** Newest first. With `acted`, leaves out the many decisions to do nothing. */
   getDecisions(mandateId?: ContractId, limit = 100, acted = false): unknown[] {
-    const capped = Math.max(1, Math.min(500, limit));
+    const capped = Math.max(1, Math.min(acted ? MOST_ACTED : 500, limit));
     if (mandateId) {
       const path = defaultDecisionsPath(this.repoRoot, mandateId);
       return readRecentDecisions(path, capped, acted)
@@ -1214,6 +1219,8 @@ export class AgentEngine {
       lossLimits,
       createdAt: this.clock.now(),
       armedAtEquity: null,
+      earlierPnl: parseTokenAmount(0n),
+      totalIsWhole: true,
     };
     saveMandateConfig(this.repoRoot, config);
 
@@ -1290,6 +1297,7 @@ export class AgentEngine {
       const equity = this.equityOf(entry);
       entry.config = {
         ...entry.config,
+        earlierPnl: parseTokenAmount(entry.config.earlierPnl + pnlSinceArmed(entry.config, equity)),
         armedAtEquity: equity,
       };
       saveMandateConfig(this.repoRoot, entry.config);
@@ -1624,6 +1632,8 @@ export class AgentEngine {
           lossLimits: limits.loss,
           createdAt: this.clock.now(),
           armedAtEquity: null,
+          earlierPnl: parseTokenAmount(0n),
+          totalIsWhole: true,
         };
         saveMandateConfig(this.repoRoot, config);
 

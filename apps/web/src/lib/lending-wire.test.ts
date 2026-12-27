@@ -34,6 +34,8 @@ describe("web lending wire parsers", () => {
           unwindable: null,
           equity: "960000000",
           pnl: "0",
+          totalPnl: "0",
+          totalIsWhole: true,
           withdrawable: "10000000",
           position: null,
           health: "ok",

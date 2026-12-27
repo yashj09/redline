@@ -30,8 +30,10 @@ export interface Account {
   /** The owner has to decide something. */
   readonly needsYou: boolean;
   readonly worth: number;
-  /** Since the owner last let it trade. */
+  /** What it made or lost, however often its owner let it trade again. Money moved in or out does not count. */
   readonly result: number;
+  /** When `result` starts to count: when the account opened, or at a start from before this was kept. */
+  readonly since: "opened" | "earlier start";
   readonly limit: number;
   readonly inMarket: number;
   /** Below zero after the owner moves the limit under an open trade. */
@@ -42,6 +44,8 @@ export interface Account {
   readonly brakeSetAt: number;
   /** Loss at which it brakes now. It is less than `brakeSetAt` once the account has shrunk. */
   readonly brake: number;
+  /** The result at which it brakes. Letting it trade again moves this down to the next loss of that size. */
+  readonly brakesAt: number;
   readonly fee: number;
   readonly daysLeft: number;
   /** Agent seconds between check-ins. */
@@ -82,10 +86,13 @@ const CALM: ReadonlySet<Status> = new Set(["trading", "closing-only", "stopped",
 export function accountOf(row: StrategyRow, stoppedByAgent = false, nth = 1): Account {
   const status = statusOf(row, stoppedByAgent);
   const worth = cents(tokenAmountToNumber(row.equity));
-  const result = cents(tokenAmountToNumber(row.pnl));
+  const result = cents(tokenAmountToNumber(row.totalPnl));
+  const sinceStart = cents(tokenAmountToNumber(row.pnl));
+  const lostToday = cents(tokenAmountToNumber(row.usage.dailyLoss));
+  const brakeSetAt = cents(tokenAmountToNumber(row.limits.maxDailyLoss));
   const limit = cents(tokenAmountToNumber(row.limits.maxPositionNotional));
   const inMarket = cents(tokenAmountToNumber(row.usage.inMarket));
-  const { heartbeatLedgers, expiresAtLedger, unwindBounty, maxDailyLoss } = row.limits;
+  const { heartbeatLedgers, expiresAtLedger, unwindBounty } = row.limits;
   return {
     id: row.mandateId,
     row,
@@ -95,14 +102,16 @@ export function accountOf(row: StrategyRow, stoppedByAgent = false, nth = 1): Ac
     needsYou: !CALM.has(status) || (status === "closing-only" && row.strategyKind === GUARD),
     worth,
     result,
+    since: row.totalIsWhole ? "opened" : "earlier start",
     limit,
     inMarket,
     room: cents(limit - inMarket),
     free: Math.floor(Number(row.withdrawable) / 1e5) / 100,
     lent: cents(tokenAmountToNumber(row.lending.totalIdleSupplied)),
-    lost: Math.max(0, cents(tokenAmountToNumber(row.usage.dailyLoss)), -result),
-    brakeSetAt: cents(tokenAmountToNumber(maxDailyLoss)),
+    lost: Math.max(0, lostToday, -sinceStart),
+    brakeSetAt,
     brake: brakeNow(row),
+    brakesAt: cents(result + (lostToday > 0 ? lostToday : -sinceStart) - brakeSetAt),
     fee: cents(tokenAmountToNumber(unwindBounty)),
     daysLeft: Math.max(0, ((expiresAtLedger - row.heartbeat.currentLedger) * LEDGER_SECONDS) / DAY),
     checkInEvery: Math.max(1, Math.floor(heartbeatLedgers / 3)) * LEDGER_SECONDS,

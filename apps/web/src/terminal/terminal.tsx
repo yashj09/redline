@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { OwnerContext, useOwner } from "@/app/context";
-import type { DrillAction } from "@/app/drills";
+import { keyDrill, needsOwnerFirst, type DrillAction } from "@/app/drills";
 import type { OwnerStore } from "@/app/owner-store";
 import { go, TABS, useTab, type Tab } from "@/app/route";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -13,7 +13,8 @@ import type { MarketStore } from "@/market/market-store";
 import { Dashboard } from "@/tabs/dashboard/dashboard";
 import { BottomBar, useWhyNot } from "./bottom-bar";
 import { Boundary } from "./boundary";
-import { Failure } from "./failure";
+import { TopFailure } from "./failure";
+import { holds } from "./failure-place";
 import { Headline } from "./headline";
 import { commandFor, isTyping } from "./keys";
 import { TerminalContext, useTerminal, type WindowName } from "./terminal-context";
@@ -57,8 +58,9 @@ export function Terminal({ store, market: marketStore }: TerminalProps) {
   const [used, setUsed] = useState(false);
   const show = useCallback((window: WindowName | null) => {
     if (window) setUsed(true);
-    setOpen(window);
-  }, []);
+    setOpen((now) => (now && holds(now, store.getView().busy) ? now : window));
+  }, [store]);
+  const close = useCallback((window: WindowName) => setOpen((now) => (now === window ? null : now)), []);
 
   const { typed, type, send, breakLimit } = usePrompt(store);
   const drill = useCallback((action: DrillAction) => {
@@ -68,13 +70,14 @@ export function Terminal({ store, market: marketStore }: TerminalProps) {
       crash: store.crash,
       restart: store.again,
       kill: store.silence,
-      close: store.closeAsPasserBy,
+      // On testnet the fee is real money to this account, so that asks first.
+      close: () => (live ? show("close") : store.closeAsPasserBy()),
       start: store.startDemo,
       setup: () => undefined,
       loan: () => undefined,
     };
     run[action]();
-  }, [store, breakLimit]);
+  }, [store, breakLimit, live, show]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -84,8 +87,8 @@ export function Terminal({ store, market: marketStore }: TerminalProps) {
   }, []);
 
   const controls = useMemo(
-    () => ({ market, readEarlier: marketStore.readEarlier, candles, open, show, drill, typed, type, send }),
-    [market, marketStore, candles, open, show, drill, typed, type, send],
+    () => ({ market, readHours: marketStore.readHours, candles, open, show, close, drill, typed, type, send }),
+    [market, marketStore, candles, open, show, close, drill, typed, type, send],
   );
   return (
     <OwnerContext value={owner}>
@@ -112,7 +115,7 @@ function Screen() {
       <div className="flex flex-col gap-2.5 max-md:px-3 empty:hidden">
         <Offline />
         {tab === "dashboard" && <Headline />}
-        <Failure className="md:mx-3.5 md:w-auto" tasks={["demo", "crash", "rally", "live-price", "too-much", "silence", "passer-by", "again", "stop"]} />
+        <TopFailure className="md:mx-3.5 md:w-auto" />
       </div>
       {TABS.map((name) => {
         const Body = SCREENS[name];
@@ -146,12 +149,15 @@ function Offline() {
   );
 }
 
-/** Listens for the single-letter keys, everywhere but in a field or behind a window. */
+/** Listens for the single-letter keys, everywhere but in a field or behind a window. A key does what a button in sight would. */
 function Keyboard() {
   const { show, drill } = useTerminal();
   const { drills } = useDrills();
+  const { view, live } = useOwner();
+  const { current } = view.accounts;
+  const onScreen = useTab() === "dashboard" && !(current && needsOwnerFirst(current));
   const why = {
-    withdraw: useWhyNot("withdraw"), limit: useWhyNot("limit"), add: useWhyNot("add"), stop: useWhyNot("stop"), commands: null, keys: null,
+    withdraw: useWhyNot("withdraw"), limit: useWhyNot("limit"), add: useWhyNot("add"), stop: useWhyNot("stop"), close: useWhyNot("close"), commands: null, keys: null,
   };
   useEffect(() => {
     const press = (event: KeyboardEvent) => {
@@ -163,7 +169,7 @@ function Keyboard() {
       else if (command.kind === "window") {
         if (why[command.window] === null) show(command.window);
       } else {
-        const { action } = drills[command.place];
+        const action = keyDrill(command.place, drills, { live, onScreen });
         if (action) drill(action);
       }
     };

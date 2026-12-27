@@ -2,6 +2,7 @@ import { whyNot, type OwnerAction } from "@/app/where";
 import { useOwner } from "@/app/context";
 import { go } from "@/app/route";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
 import { MONEY_KEYS, TAB_KEYS, type KeyBinding } from "./keys";
 import { useTerminal, type WindowName } from "./terminal-context";
@@ -10,8 +11,8 @@ import { useTerminal, type WindowName } from "./terminal-context";
 export function useWhyNot(window: WindowName): string | null {
   const { view, live } = useOwner();
   const { current } = view.accounts;
-  if (window === "commands" || window === "keys") return null;
-  return whyNot(window as OwnerAction, { current, live, closing: view.busy === "take" || view.payout?.id === current?.id });
+  if (window === "commands" || window === "keys" || window === "close") return null;
+  return whyNot(window satisfies OwnerAction, { current, live, closing: view.busy === "take" || view.payout?.id === current?.id });
 }
 
 function KeyButton({ binding: { key, name, command }, className }: { readonly binding: KeyBinding; readonly className?: string }) {
@@ -19,18 +20,18 @@ function KeyButton({ binding: { key, name, command }, className }: { readonly bi
   const why = useWhyNot(command.kind === "window" ? command.window : "keys");
   return (
     <Button
-      variant="link"
+      variant="quiet"
       size="inline"
       disabled={why !== null}
       title={why ?? undefined}
       aria-keyshortcuts={key}
-      className={cn("gap-1.5 font-normal text-muted-foreground", className)}
+      className={cn("gap-1.5", className)}
       onClick={() => {
         if (command.kind === "tab") go(command.tab);
         if (command.kind === "window") show(command.window);
       }}
     >
-      <kbd className="font-bold text-brake">{key === "ctrl+k" ? "^k" : key}</kbd>
+      <Kbd variant="letter">{key === "ctrl+k" ? "^k" : key}</Kbd>
       {name}
     </Button>
   );

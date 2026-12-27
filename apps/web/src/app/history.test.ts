@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { parsePrice18, parseTokenAmount, type DecisionView, type TxRecord } from "../lib/wire";
-import { append, EMPTY_LOG, logOf, stoppedItself } from "./agent-log";
+import { append, logOf, stoppedItself } from "./agent-log";
+import { EMPTY_LOG } from "./log";
 import { historyOf } from "./history";
+import { restartsOf, ruleCheck } from "./history-words";
 
 const NOON = Date.UTC(2026, 11, 24, 12) / 1000;
 const usdc = (dollars: number) => parseTokenAmount(BigInt(Math.round(dollars * 1e7)));
@@ -25,6 +27,7 @@ const tooBig = (at: number) =>
   });
 const ownerTx = (label: string, at: number): TxRecord =>
   ({ at, label, hash: `h-${at}-${label}`, status: "SUCCESS", explorerUrl: null }) as unknown as TxRecord;
+const logged = (acts: readonly DecisionView[]) => acts.reduce(append, EMPTY_LOG);
 const lines = (entries: readonly { title: string; detail: string }[]) => entries.map(({ title, detail }) => `${title} ${detail}`.trim());
 
 describe("a day in plain words", () => {
@@ -45,7 +48,7 @@ describe("a day in plain words", () => {
 
   it("keeps a refusal apart from the trades, and tells ten in a row once", () => {
     const acts = [trade("open", NOON, 0.1163), ...Array.from({ length: 10 }, (_, i) => tooBig(NOON + 10 + i * 5))];
-    const [day] = historyOf({ acts, idle: [] }, [], NOON + 100);
+    const [day] = historyOf(logged(acts), [], NOON + 100);
     expect(day!.entries.map(({ kind, decisions }) => [kind, decisions.length])).toEqual([["refused", 10], ["trade", 1]]);
     expect(day!.entries[0]!.detail).toBe("It asked to buy $50 of XLM, over your limit.");
     expect(day!.refused).toHaveLength(10);
@@ -56,7 +59,7 @@ describe("a day in plain words", () => {
       intentKind: "open", intentSide: "long", asked: usdc(10), verdictKind: "blocked",
       verdictDetail: "limit: insufficient available balance 1 for margin 2",
     });
-    const [day] = historyOf({ acts: [short], idle: [] }, [], NOON + 9);
+    const [day] = historyOf(logged([short]), [], NOON + 9);
     expect(day!.entries[0]).toMatchObject({ kind: "held-back", detail: "There was not enough free money behind the trade." });
     expect(day!.refused).toEqual([]);
   });
@@ -67,7 +70,7 @@ describe("a day in plain words", () => {
     ]).flat();
     const yesterday = trade("open", NOON - 90_000, 0.115);
     const closed = trade("reduce", NOON - 89_000, 0.116);
-    const days = historyOf({ acts: [yesterday, closed, ...acts], idle: [] }, [], NOON + 20_000);
+    const days = historyOf(logged([yesterday, closed, ...acts]), [], NOON + 20_000);
     const trades = days.flatMap(({ trades: all }) => all);
     expect(trades).toHaveLength(61);
     expect(days.flatMap(({ entries }) => entries)).toHaveLength(61);
@@ -113,6 +116,17 @@ describe("closing the account with a trade open", () => {
 });
 
 describe("the agent's log", () => {
+  it("counts every act, also those that no longer fit in the list", () => {
+    const many = 900;
+    const acts = Array.from({ length: many }, (_, i) => [
+      trade("open", NOON + i * 100, 0.1163), tooBig(NOON + i * 100 + 20), trade("reduce", NOON + i * 100 + 50, i % 3 ? 0.1165 : 0.116),
+    ]).flat();
+    const log = acts.reduce(append, EMPTY_LOG);
+    expect(log.acts).toHaveLength(1_000);
+    expect(log.tally).toMatchObject({ trades: many, refused: many, won: 600 });
+    expect(log.tally.made).toBeCloseTo(600 * 10 * (0.0002 / 0.1163) - 300 * 10 * (0.0003 / 0.1163), 6);
+  });
+
   it("joins the two lists it is loaded from, in order and without repeats", () => {
     const stop = decide(NOON + 5, { intentKind: "set-mode", intentTo: "Stopped" });
     const sale = trade("reduce", NOON + 5, 0.11);
@@ -126,5 +140,35 @@ describe("the agent's log", () => {
   it("knows whether the agent or its owner stopped it last", () => {
     const log = append(EMPTY_LOG, decide(NOON, { intentKind: "set-mode", intentTo: "Stopped" }));
     expect([stoppedItself(log, NOON - 1), stoppedItself(log, NOON + 1), stoppedItself(EMPTY_LOG, 0)]).toEqual([true, false, false]);
+  });
+});
+
+describe("letting it trade again", () => {
+  const [made, funded, first, stopped, again] = [
+    ownerTx("[paper] deploy Mandate", NOON), ownerTx("[paper] deposit 20.00 USDC", NOON + 1), ownerTx("[paper] owner set_mode(Normal)", NOON + 2),
+    ownerTx("[paper] owner set_mode(Stopped)", NOON + 60), ownerTx("[paper] owner set_mode(Normal)", NOON + 90),
+  ] as const;
+
+  it("is a restart every time but the first", () => {
+    expect(restartsOf([first, funded, made])).toEqual([]);
+    expect(restartsOf([again, stopped, first, funded, made])).toEqual([NOON + 90]);
+    expect(restartsOf([{ ...again, status: "FAILED" }, first, made])).toEqual([]);
+  });
+
+  it("counts each one when the list no longer reaches back to the first", () => {
+    expect(restartsOf([again, stopped])).toEqual([NOON + 90]);
+  });
+});
+
+describe("who checked a sale", () => {
+  it("never says that selling is always allowed, because a paused or stopped agent cannot", () => {
+    const words = ruleCheck(trade("reduce", NOON, 0.118), true);
+    expect(words).not.toMatch(/always/);
+    expect(words).toMatch(/paused or stopped/);
+  });
+
+  it("says when the contract refused one", () => {
+    const refused = decide(NOON, { intentKind: "reduce", intentSide: "long", asked: usdc(10), txStatus: "FAILED", outcomeError: "Contract error #4 ModeForbids" });
+    expect(ruleCheck(refused, true)).toBe("The contract answered with error 4. Nothing was sold.");
   });
 });

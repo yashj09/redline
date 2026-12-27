@@ -4,7 +4,7 @@ import { signedPercent } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import type { Candle } from "./candles";
 import type { ChartData } from "./chart-layout";
-import { ChartPainter } from "./chart-painter";
+import { ChartPainter, type Pointer } from "./chart-painter";
 
 interface ChartProps extends ChartData {
   /** Said to screen readers, which cannot see the drawing. */
@@ -19,11 +19,11 @@ export function Chart({ candles, marks, entry, whole, label, className }: ChartP
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const painter = useRef<ChartPainter | null>(null);
-  const picked = useRef<number | null>(null);
   const [read, setRead] = useState<Candle | null>(null);
 
   useLayoutEffect(() => {
-    const drawing = new ChartPainter(canvas.current!);
+    // Prices go on moving under a pointer that rests, so what it reads comes from the drawing, not from the pointer.
+    const drawing = new ChartPainter(canvas.current!, setRead);
     painter.current = drawing;
     const fit = () => drawing.resize(host.current!.clientWidth, host.current!.clientHeight);
     fit();
@@ -42,22 +42,16 @@ export function Chart({ candles, marks, entry, whole, label, className }: ChartP
     void document.fonts.ready.then(() => painter.current?.point(null));
   }, []);
 
-  const point = (at: { x: number; y: number } | null) => {
-    const index = painter.current?.point(at) ?? null;
-    picked.current = index;
-    setRead(index === null ? null : (painter.current?.candles[index] ?? null));
-  };
+  const point = (at: Pointer | null) => painter.current?.point(at);
   const follow = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     point({ x: event.clientX - box.left, y: event.clientY - box.top });
   };
   const walk = (event: KeyboardEvent) => {
     const step = STEPS[event.key];
-    const last = (painter.current?.candles.length ?? 0) - 1;
-    if (step === undefined || last < 0) return;
+    if (step === undefined) return;
     event.preventDefault();
-    const next = Math.min(last, Math.max(0, (picked.current ?? last + 1) + step));
-    point(painter.current?.placeOf(next) ?? null);
+    painter.current?.walk(step);
   };
 
   return (

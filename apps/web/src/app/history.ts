@@ -2,7 +2,8 @@ import { price18ToNumber, tokenAmountToNumber } from "../lib/units";
 import type { DecisionView, Side, TxRecord } from "../lib/wire";
 import { actOf, wasRefused } from "./acts";
 import { shortUsd, usd, xlmPrice } from "../lib/money";
-import type { AgentLog } from "./agent-log";
+import type { AgentLog } from "./log";
+import { buyMore, madeOn } from "./tally";
 import { closedAt, heldBack, ownerActs, refusal } from "./history-words";
 
 /** From nothing in the market, through every buy, back to nothing. */
@@ -55,10 +56,6 @@ export interface Day {
 
 export const dayKey = (at: number): string => new Date(at * 1000).toDateString();
 
-function madeOn(side: Side, amount: number, entry: number, exit: number): number {
-  return (amount * (side === "long" ? exit - entry : entry - exit)) / entry;
-}
-
 /** `end` is when the account closed, which sells whatever is still open. */
 export function tradesOf(acts: readonly DecisionView[], end: number | null = null): readonly Trade[] {
   const open = new Map<Side, Trade>();
@@ -71,13 +68,11 @@ export function tradesOf(acts: readonly DecisionView[], end: number | null = nul
     const price = price18ToNumber(fill.price);
     const held = open.get(side);
     if (intentKind === "open") {
-      const total = (held?.amount ?? 0) + amount;
       open.set(side, {
         side,
         from: held?.from ?? at,
         to: null,
-        amount: total,
-        entry: ((held?.amount ?? 0) * (held?.entry ?? 0) + amount * price) / total,
+        ...buyMore(held, amount, price),
         exit: null,
         made: null,
         decisions: [...(held?.decisions ?? []), decision],
@@ -88,7 +83,7 @@ export function tradesOf(acts: readonly DecisionView[], end: number | null = nul
         ...held,
         to: at,
         exit: price,
-        made: madeOn(side, held.amount, held.entry, price),
+        made: madeOn(side, held, price),
         decisions: [...held.decisions, decision],
       });
     }

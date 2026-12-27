@@ -133,6 +133,8 @@ interface RawMandateConfig {
   lossLimits: { maxDailyLoss: string; maxDrawdownBps: number };
   createdAt: number;
   armedAtEquity: string | null;
+  earlierPnl?: string;
+  totalIsWhole?: boolean;
 }
 
 export function loadMandateConfig(repoRoot: string, mandateId: ContractId): MandateConfigRecord | null {
@@ -150,6 +152,8 @@ export function loadMandateConfig(repoRoot: string, mandateId: ContractId): Mand
     },
     createdAt: parseUnixSeconds(raw.createdAt),
     armedAtEquity: raw.armedAtEquity !== null ? parseTokenAmount(raw.armedAtEquity) : null,
+    earlierPnl: parseTokenAmount(raw.earlierPnl ?? "0"),
+    totalIsWhole: raw.totalIsWhole ?? (raw.earlierPnl !== undefined || raw.armedAtEquity === null),
   };
 }
 

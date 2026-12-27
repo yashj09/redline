@@ -2,12 +2,15 @@ import type { Account } from "@/app/account";
 import { useOwner } from "@/app/context";
 import { Button } from "@/components/ui/button";
 import { DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
 import { usd } from "@/lib/money";
+import { Failure } from "@/terminal/failure";
 import { useTerminal } from "@/terminal/terminal-context";
 
 export function Stop({ account: { inMarket } }: { readonly account: Account }) {
   const { store, view } = useOwner();
-  const { show } = useTerminal();
+  const { close } = useTerminal();
+  const stopping = view.busy === "stop";
   return (
     <>
       <DialogHeader>
@@ -20,17 +23,18 @@ export function Stop({ account: { inMarket } }: { readonly account: Account }) {
           everything instead.
         </p>
       )}
+      <Failure tasks={["stop"]} />
       <DialogFooter>
-        <DialogClose render={<Button variant="secondary" size="lg" />}>Keep it trading</DialogClose>
+        <DialogClose disabled={stopping} render={<Button variant="secondary" size="lg" />}>Keep it trading</DialogClose>
         <Button
           variant="destructive"
           size="lg"
           disabled={view.busy !== null}
-          onClick={() => {
-            show(null);
-            void store.stop();
+          onClick={async () => {
+            if (await store.stop()) close("stop");
           }}
         >
+          {stopping && <Spinner data-icon="inline-start" />}
           Stop it
         </Button>
       </DialogFooter>

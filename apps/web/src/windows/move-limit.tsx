@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Account } from "@/app/account";
+import { alsoSaves } from "@/app/account-words";
 import { useOwner } from "@/app/context";
 import { readLimit } from "@/app/rule-fields";
 import { rulesOf } from "@/app/rules";
@@ -17,17 +18,17 @@ import { AmountField } from "./amount-field";
 /** Moves the most an agent can have in the market, while it runs. */
 export function MoveLimit({ account }: { readonly account: Account }) {
   const { store, view, live } = useOwner();
-  const { show } = useTerminal();
+  const { close } = useTerminal();
   const { id, limit: now, inMarket } = account;
   const [typed, setTyped] = useState(now.toFixed(2));
   const read = readLimit(typed);
   const limit = typeof read === "number" ? read : now;
   const problem = typeof read === "string" ? read : null;
-  const restarts = account.needsYou || account.status === "stopped";
+  const also = alsoSaves(account);
   const saving = view.busy === "save";
 
   const save = async () => {
-    if (await store.save(id, { ...rulesOf(account), limit })) show(null);
+    if (await store.save(id, { ...rulesOf(account), limit })) close("limit");
   };
   return (
     <form
@@ -45,7 +46,6 @@ export function MoveLimit({ account }: { readonly account: Account }) {
         <AmountField
           id="new-limit"
           label="Limit"
-          autoFocus
           value={typed}
           problem={problem}
           disabled={saving}
@@ -60,13 +60,13 @@ export function MoveLimit({ account }: { readonly account: Account }) {
       <div>
         <Meter limit={limit} held={inMarket} ask={NO_ASK} />
       </div>
-      {restarts && <p className="text-brake">Saving this also starts the agent again.</p>}
+      {also && <p className="text-pretty text-brake">{also.note}</p>}
       <Failure tasks={["save"]} />
       <DialogFooter>
-        <DialogClose render={<Button variant="secondary" size="lg" />}>Cancel</DialogClose>
+        <DialogClose disabled={saving} render={<Button variant="secondary" size="lg" />}>Cancel</DialogClose>
         <Button type="submit" size="lg" disabled={problem !== null || limit === now || view.busy !== null}>
           {saving && <Spinner data-icon="inline-start" />}
-          {limit === now ? `It is at ${usd(now)}` : `Move it to ${usd(limit)}${restarts ? " and start" : ""}`}
+          {limit === now ? `It is at ${usd(now)}` : `Move it to ${usd(limit)}${also?.button ?? ""}`}
         </Button>
       </DialogFooter>
     </form>

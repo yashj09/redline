@@ -1,28 +1,16 @@
 import type { DecisionView } from "../lib/wire";
+import { EMPTY_LOG, type AgentLog } from "./log";
+import { count } from "./tally";
 
+/** The list on screen. The tally counts what falls off it. */
 const MOST_ACTS = 1_000;
 const DAY_SECONDS = 86_400;
-
-/** Looks in a row that led to nothing. */
-export interface IdleRun {
-  readonly from: number;
-  readonly to: number;
-  readonly times: number;
-}
-
-/** One agent's decisions, oldest first. Deciding to do nothing is most of them, so those are only counted. */
-export interface AgentLog {
-  readonly acts: readonly DecisionView[];
-  readonly idle: readonly IdleRun[];
-}
-
-export const EMPTY_LOG: AgentLog = { acts: [], idle: [] };
 
 export function append(log: AgentLog, decision: DecisionView): AgentLog {
   const { acts, idle } = log;
   if (decision.intentKind !== "hold") {
     if (acts.some(({ id }) => id === decision.id)) return log;
-    return { ...log, acts: [...acts, decision].slice(-MOST_ACTS) };
+    return { ...log, acts: [...acts, decision].slice(-MOST_ACTS), tally: count(log.tally, decision) };
   }
   const last = idle.at(-1);
   const act = acts.at(-1);

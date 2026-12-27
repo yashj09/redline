@@ -30,6 +30,19 @@ async function openTrade({ agentRunning }: { agentRunning: boolean }): Promise<v
   await practice.pass(10);
 }
 
+it("keeps the result from before a restart in the total, and money the Owner moves out of it", async () => {
+  await openTrade({ agentRunning: false });
+  const { pnl } = practice.row();
+  expect(pnl).toBeLessThan(0n);
+  expect(practice.row()).toMatchObject({ totalPnl: pnl, totalIsWhole: true });
+  await act("set-mode", { to: "Stopped" });
+  await act("set-mode", { to: "Normal" });
+  expect(practice.row()).toMatchObject({ pnl: 0n, totalPnl: pnl });
+  await withdraw(usdc(5));
+  await act("set-mode", { to: "Normal" });
+  expect(practice.row()).toMatchObject({ pnl: 0n, totalPnl: pnl });
+});
+
 describe("withdraw", () => {
   it.each([true, false])("is never a loss, with the agent running: %s", async (agentRunning) => {
     await openTrade({ agentRunning });

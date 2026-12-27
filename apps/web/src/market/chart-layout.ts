@@ -58,30 +58,38 @@ export const fits = (width: number): number => Math.max(12, Math.floor(plot(widt
 
 /** The newest candles that fit, and everything the chart draws on them. */
 export function viewOf({ candles: all, marks, entry, whole = false }: ChartData, width: number): View {
-  const candles = whole ? squeezed(all, width) : all.slice(-fits(width));
+  const { candles, minutes } = whole ? squeezed(all, width) : { candles: all.slice(-fits(width)), minutes: 1 };
   const step = whole && candles.length > 0 ? Math.min(STEP, plot(width) / candles.length) : STEP;
-  const first = candles[0]?.at ?? 0;
-  const placed = marks.filter(({ at }) => at >= first).map((mark) => ({ ...mark, index: indexAt(candles, mark.at) }));
+  const placed = marks
+    .map((mark) => ({ ...mark, index: indexAt(candles, mark.at) }))
+    .filter(({ at, index }) => isOwn(candles, index, at, minutes));
+  const firstOwn = candles.findIndex(({ borrowed }) => !borrowed);
   return {
     candles,
     step,
     empty: whole ? 0 : fits(width) - candles.length,
     spans: scriptedSpans(candles),
     marks: labelled(placed, step),
-    entryIndex: entry && candles.length > 0 ? Math.max(0, indexAt(candles, entry.at)) : null,
+    entryIndex: entry && candles.length > 0 ? Math.max(0, firstOwn, indexAt(candles, entry.at)) : null,
     range: rangeOf(candles, entry?.price ?? null),
     times: timesOf(candles, step),
   };
 }
 
+/** Whether a trade happened on this candle's prices, rather than in a hole after it. The newest candle is still going on. */
+function isOwn(candles: readonly Candle[], index: number, at: number, minutes: number): boolean {
+  const candle = candles[index];
+  return candle !== undefined && !candle.borrowed && (index === candles.length - 1 || at < candle.at + minutes * 60);
+}
+
 /** Every candle, joined into wider ones until each has room to be seen. */
-function squeezed(candles: readonly Candle[], width: number): readonly Candle[] {
+function squeezed(candles: readonly Candle[], width: number): { readonly candles: readonly Candle[]; readonly minutes: number } {
   const most = plot(width) / THINNEST;
   for (const minutes of [1, 2, 5, 10, 15, 30]) {
     const wide = minutes === 1 ? candles : widen(candles, minutes);
-    if (wide.length <= most) return wide;
+    if (wide.length <= most) return { candles: wide, minutes };
   }
-  return widen(candles, 60);
+  return { candles: widen(candles, 60), minutes: 60 };
 }
 
 export function rangeOf(candles: readonly Candle[], also: number | null): Range {

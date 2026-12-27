@@ -171,7 +171,12 @@ export interface StrategyRow {
   readonly lifecycle: Lifecycle;
   readonly unwindable: UnwindReason | null;
   readonly equity: TokenAmount;
+  /** Since the Owner last let it trade. */
   readonly pnl: TokenAmount;
+  /** The same with every earlier stretch added, so letting it trade again does not hide a loss. */
+  readonly totalPnl: TokenAmount;
+  /** False for a Mandate from before earlier stretches were kept. Its total then starts at the stretch that was running. */
+  readonly totalIsWhole: boolean;
   /** Cash the Owner can take out now. The rest of `equity` is in the market, lent out or kept for closing fees. */
   readonly withdrawable: TokenAmount;
   readonly position: PositionRow | null;
@@ -293,6 +298,9 @@ export interface MandateConfigRecord {
   readonly lossLimits: LossLimits;
   readonly createdAt: UnixSeconds;
   readonly armedAtEquity: TokenAmount | null;
+  /** What it made or lost before the Owner last let it trade. */
+  readonly earlierPnl: TokenAmount;
+  readonly totalIsWhole: boolean;
 }
 
 export interface ConsoleMeta {

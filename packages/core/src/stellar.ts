@@ -195,7 +195,16 @@ export class RpcHttpError extends Error {
 }
 
 export class TransientRpcError extends Error {
-  override readonly name = "TransientRpcError";
+  override readonly name: string = "TransientRpcError";
+}
+
+/** The network never said what became of a transaction. It may have landed, so sending another one could do it twice. */
+export class OutcomeUnknownError extends TransientRpcError {
+  override readonly name = "OutcomeUnknownError";
+
+  constructor(readonly txHash: TxHash) {
+    super(`Transaction outcome unknown: Stellar did not say what became of ${txHash}`);
+  }
 }
 
 export interface Signer {
@@ -297,6 +306,16 @@ export function loadReportSignerSeed(filePath: string): Uint8Array {
   }
   return Uint8Array.from(Buffer.from(parsed.seedHex, "hex"));
 }
+
+/** Long enough for someone to sign in a wallet. */
+const WALLET_SECONDS = 120;
+/** A key held here signs at once. Until its transaction is settled, the same key cannot send the next check-in. */
+const SIGNED_HERE_SECONDS = 45;
+const POLL_MS = 1_000;
+/** How long after its time bound the network gets to say that a transaction did not land. */
+const GRACE_SECONDS = 30;
+
+type Settled = rpc.Api.GetSuccessfulTransactionResponse | rpc.Api.GetFailedTransactionResponse;
 
 export interface TxSubmissionResult {
   readonly txHash: TxHash;
@@ -430,9 +449,7 @@ export class StellarClient {
     op: xdr.Operation,
     opts: {
       classic?: boolean;
-      pollAttempts?: number;
       fee?: string;
-      timeoutSec?: number;
       sorobanData?: xdr.SorobanTransactionData;
     } = {},
   ): Promise<TxSubmissionResult> {
@@ -446,9 +463,7 @@ export class StellarClient {
     op: xdr.Operation,
     opts: {
       classic?: boolean;
-      pollAttempts?: number;
       fee?: string;
-      timeoutSec?: number;
       sorobanData?: xdr.SorobanTransactionData;
     } = {},
   ): Promise<TxSubmissionResult> {
@@ -459,7 +474,7 @@ export class StellarClient {
         networkPassphrase: this.networkPassphrase,
       })
         .addOperation(op)
-        .setTimeout(opts.timeoutSec ?? 120);
+        .setTimeout(SIGNED_HERE_SECONDS);
       if (opts.sorobanData) {
         builder.setSorobanData(opts.sorobanData);
       }
@@ -477,7 +492,7 @@ export class StellarClient {
       }
 
       const signed = signer.sign(prepared);
-      return this.sendAndPollTransaction(signed, opts.pollAttempts ?? 45);
+      return this.sendAndSettle(signed);
     };
 
     const first = await attemptOnce();
@@ -493,25 +508,15 @@ export class StellarClient {
     return first;
   }
 
-  private async sendAndPollTransaction(
-    signed: Transaction,
-    pollAttempts = 45,
-  ): Promise<TxSubmissionResult> {
+  private async sendAndSettle(signed: Transaction): Promise<TxSubmissionResult> {
     assertTestnet(this.networkPassphrase);
     assertTestnet(signed.networkPassphrase);
-    const sent = await this.server.sendTransaction(signed);
-    const txHash = parseTxHash(sent.hash);
-    if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
-      return {
-        txHash,
-        status: "FAILED",
-        error: `sendTransaction=${sent.status}: ${sent.errorResult?.result.type ?? "unknown"}`,
-      };
-    }
-
-    const polled = await this.server.pollTransaction(txHash, { attempts: pollAttempts });
-    const ledger =
-      "ledger" in polled && typeof polled.ledger === "number" ? parseLedgerSeq(polled.ledger) : undefined;
+    const txHash = parseTxHash(Buffer.from(signed.hash()).toString("hex"));
+    const settled = await this.settle(signed, txHash);
+    if ("refused" in settled) return { txHash, status: "FAILED", error: settled.refused };
+    const { polled } = settled;
+    if (!polled) return { txHash, status: "FAILED", error: "Transaction NOT_FOUND: its time ran out before a ledger took it" };
+    const ledger = parseLedgerSeq(polled.ledger);
 
     if (polled.status === rpc.Api.GetTransactionStatus.SUCCESS) {
       const returnValue = polled.returnValue ? scValToNative(polled.returnValue) : undefined;
@@ -541,10 +546,39 @@ export class StellarClient {
     };
   }
 
+  /**
+   * Sends a transaction and waits until its outcome is final. One that has not landed still can until its time bound, so
+   * only a ledger that closed after that proves it never will. The same signed transaction can land only once, so it is
+   * safe to send it again when the reply was lost.
+   */
+  private async settle(signed: Transaction, txHash: TxHash): Promise<{ readonly refused: string } | { readonly polled: Settled | null }> {
+    const bound = Number(signed.timeBounds?.maxTime ?? 0);
+    const giveUpAt = (bound || Date.now() / 1_000 + WALLET_SECONDS) + GRACE_SECONDS;
+    let sent = false;
+    let lostReply = false;
+    for (;;) {
+      if (!sent) {
+        const reply = await this.server.sendTransaction(signed).catch(() => null);
+        const taken = reply?.status === "PENDING" || reply?.status === "DUPLICATE";
+        if (reply && !taken && !lostReply) {
+          return { refused: `sendTransaction=${reply.status}: ${reply.errorResult?.result.type ?? "unknown"}` };
+        }
+        // A copy whose reply was lost may be what makes the next one a refusal. The ledger knows.
+        sent = reply !== null && reply.status !== "TRY_AGAIN_LATER";
+        lostReply ||= reply === null;
+      }
+      const polled = await this.server.getTransaction(txHash).catch(() => null);
+      if (polled && polled.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) return { polled };
+      if (polled && bound > 0 && polled.latestLedgerCloseTime > bound) return { polled: null };
+      if (Date.now() / 1_000 > giveUpAt) throw new OutcomeUnknownError(txHash);
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+  }
+
   async prepareOperationXdr(
     sourceAddress: AccountId,
     op: xdr.Operation,
-    opts: { classic?: boolean; fee?: string; timeoutSec?: number } = {},
+    opts: { classic?: boolean; fee?: string } = {},
   ): Promise<string> {
     const acct = await this.server.getAccount(sourceAddress);
     const built = new TransactionBuilder(acct, {
@@ -552,7 +586,7 @@ export class StellarClient {
       networkPassphrase: this.networkPassphrase,
     })
       .addOperation(op)
-      .setTimeout(opts.timeoutSec ?? 120)
+      .setTimeout(WALLET_SECONDS)
       .build();
 
     if (opts.classic) {
@@ -566,16 +600,11 @@ export class StellarClient {
     return prepared.toXDR();
   }
 
-  async submitSignedXdr(
-    signedXdr: string,
-    opts: { pollAttempts?: number } = {},
-  ): Promise<TxSubmissionResult> {
+  async submitSignedXdr(signedXdr: string): Promise<TxSubmissionResult> {
     assertTestnet(this.networkPassphrase);
     const parsed = TransactionBuilder.fromXDR(signedXdr, this.networkPassphrase) as Transaction;
     const source = parseAccountId(parsed.source);
-    return this.withSignerLock(source, () =>
-      this.sendAndPollTransaction(parsed, opts.pollAttempts ?? 45),
-    );
+    return this.withSignerLock(source, () => this.sendAndSettle(parsed));
   }
 
   async landFailingInvocation(
@@ -585,7 +614,6 @@ export class StellarClient {
       readonly contractId: ContractId;
       readonly fnName: string;
       readonly fnArgs: xdr.ScVal[];
-      readonly pollAttempts?: number;
     },
   ): Promise<TxSubmissionResult> {
     assertTestnet(this.networkPassphrase);
@@ -613,13 +641,13 @@ export class StellarClient {
         networkPassphrase: this.networkPassphrase,
       })
         .addOperation(targetOp)
-        .setTimeout(120)
+        .setTimeout(SIGNED_HERE_SECONDS)
         .build();
       const targetSim = await this.server.simulateTransaction(targetSimTx);
       if (!rpc.Api.isSimulationError(targetSim)) {
         const prepared = rpc.assembleTransaction(targetSimTx, targetSim).build() as Transaction;
         const signed = signer.sign(prepared);
-        return this.sendAndPollTransaction(signed, opts.pollAttempts ?? 45);
+        return this.sendAndSettle(signed);
       }
 
       // Borrow footprint & resources from a cheap valid call on the same contract, then bump
@@ -630,7 +658,7 @@ export class StellarClient {
         networkPassphrase: this.networkPassphrase,
       })
         .addOperation(opts.validTemplateOp)
-        .setTimeout(120)
+        .setTimeout(SIGNED_HERE_SECONDS)
         .build();
       const validSim = await this.server.simulateTransaction(templateTx);
       if (rpc.Api.isSimulationError(validSim)) {
@@ -660,11 +688,11 @@ export class StellarClient {
       })
         .addOperation(targetOp)
         .setSorobanData(bumpedData)
-        .setTimeout(120)
+        .setTimeout(SIGNED_HERE_SECONDS)
         .build();
 
       const signed = signer.sign(onChainTx);
-      return this.sendAndPollTransaction(signed, opts.pollAttempts ?? 45);
+      return this.sendAndSettle(signed);
     });
   }
 

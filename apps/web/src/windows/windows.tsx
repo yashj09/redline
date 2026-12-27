@@ -1,8 +1,10 @@
 import { useRef } from "react";
 import { useOwner } from "@/app/context";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { holds, taskIn } from "@/terminal/failure-place";
 import { useTerminal, type WindowName } from "@/terminal/terminal-context";
 import { AddMoney } from "./add-money";
+import { CloseAccount } from "./close-account";
 import { Commands } from "./commands";
 import { KeysHelp } from "./keys-help";
 import { MoveLimit } from "./move-limit";
@@ -12,7 +14,7 @@ import { Withdraw } from "./withdraw";
 /** Every window that opens over the terminal, one at a time. */
 export default function Windows() {
   const { open, show } = useTerminal();
-  const { busy } = useOwner().view;
+  const { store, view: { busy, failure } } = useOwner();
   // While it closes, a window keeps the words it had.
   const last = useRef<WindowName | null>(null);
   if (open && open !== "commands") last.current = open;
@@ -24,11 +26,12 @@ export default function Windows() {
         // A window about money closes when someone says so, not when a click lands beside it.
         disablePointerDismissal={last.current !== "keys"}
         onOpenChange={(next) => {
-          // The money is on its way, and this window is the only place that says how far it is.
-          if (!next && busy !== "take") show(null);
+          if (next || !open || holds(open, busy)) return;
+          show(null);
+          if (failure?.task === taskIn(open)) store.dropFailure();
         }}
       >
-        <DialogContent showCloseButton={busy !== "take"} className={last.current === "keys" ? "sm:max-w-2xl" : undefined}>
+        <DialogContent showCloseButton={!last.current || !holds(last.current, busy)} className={last.current === "keys" ? "sm:max-w-2xl" : undefined}>
           {last.current && <Body window={last.current} />}
         </DialogContent>
       </Dialog>
@@ -47,6 +50,8 @@ function Body({ window }: { readonly window: WindowName }) {
       return <MoveLimit account={current} />;
     case "add":
       return <AddMoney account={current} />;
+    case "close":
+      return <CloseAccount newest={current} />;
     case "stop":
       return <Stop account={current} />;
     default:

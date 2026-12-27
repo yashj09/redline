@@ -4,6 +4,7 @@ import { go } from "@/app/route";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { shortUsd, usd } from "@/lib/money";
 import { useWhyNot } from "@/terminal/bottom-bar";
+import { hasKey } from "@/app/drills";
 import { DRILL_KEYS, MONEY_KEYS, TAB_KEYS } from "@/terminal/keys";
 import { useTerminal, type WindowName } from "@/terminal/terminal-context";
 import { useDrills } from "@/terminal/use-drills";
@@ -34,7 +35,7 @@ export function Commands({ open, onOpenChange }: { readonly open: boolean; reado
             {drills.map(({ label, action, why }, place) => (
               <CommandItem key={DRILL_KEYS[place]!.key} value={label} disabled={!action} onSelect={run(() => action && drill(action))}>
                 {label}
-                <CommandShortcut>{why || DRILL_KEYS[place]!.key}</CommandShortcut>
+                <CommandShortcut>{why || (hasKey(place, live) ? DRILL_KEYS[place]!.key : "")}</CommandShortcut>
               </CommandItem>
             ))}
             {["20.00", "20.01"].map((amount) => (

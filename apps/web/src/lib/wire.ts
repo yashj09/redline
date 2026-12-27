@@ -223,7 +223,12 @@ export interface StrategyRow {
   readonly lifecycle: Lifecycle;
   readonly unwindable: UnwindReason | null;
   readonly equity: TokenAmount;
+  /** Since the Owner last let it trade. */
   readonly pnl: TokenAmount;
+  /** With every earlier stretch added. */
+  readonly totalPnl: TokenAmount;
+  /** False for an agent whose earlier stretches nobody kept. */
+  readonly totalIsWhole: boolean;
   /** Cash the Owner can take out now. The rest of `equity` is in the market, lent out or kept for closing fees. */
   readonly withdrawable: TokenAmount;
   readonly position: PositionRow | null;
@@ -745,6 +750,8 @@ function parseStrategyRow(raw: unknown): StrategyRow {
     unwindable: parseUnwindReason(obj.unwindable),
     equity: parseTokenAmount(obj.equity),
     pnl: parseTokenAmount(obj.pnl),
+    totalPnl: parseTokenAmount(obj.totalPnl),
+    totalIsWhole: obj.totalIsWhole === true,
     withdrawable: parseTokenAmount(obj.withdrawable),
     position: obj.position ? parsePositionRow(obj.position) : null,
     health: parseHealth(obj.health),

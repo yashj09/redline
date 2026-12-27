@@ -66,7 +66,7 @@ export function AgentPanel() {
                   : "It is not running, so it decides nothing."}
           </p>
         )}
-        <Separator data-spare={idle ? undefined : ""} className="bg-hair" />
+        <Separator variant="hair" data-spare={idle ? undefined : ""} />
         <p data-spare={idle ? undefined : ""} className="text-pretty text-muted-foreground">
           {idle
             ? `It can\u2019t trade in practice. ${whyNotInPractice(current.row.strategyKind)}`

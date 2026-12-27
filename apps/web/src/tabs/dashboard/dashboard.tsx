@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from "react";
 import { useOwner } from "@/app/context";
+import { needsOwnerFirst } from "@/app/drills";
 import { DrillButtons } from "@/terminal/drill-buttons";
 import { Boundary } from "@/terminal/boundary";
 import { Panel } from "@/terminal/panel";
@@ -31,9 +32,11 @@ export function Dashboard() {
       </div>
       <div className="dashboard-rules">
         <LimitPanel />
-        <div data-area="drills" className="md:hidden">
-          <DrillButtons />
-        </div>
+        {!(current && needsOwnerFirst(current)) && (
+          <div data-area="drills" className="md:hidden">
+            <DrillButtons />
+          </div>
+        )}
         <Boundary>
           <Suspense fallback={<RulesFrames />}>
             <Rules />

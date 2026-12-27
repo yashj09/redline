@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parsePrice18, parseTokenAmount, type DecisionView, type TxRecord } from "../lib/wire";
+import { append } from "./agent-log";
+import { EMPTY_LOG } from "./log";
 import type { Answered } from "./ask";
 import { historyOf } from "./history";
 import { journalOf, totalsOf } from "./journal";
@@ -24,7 +26,8 @@ const asked: Answered[] = [
   { id: 3, at: NOON + 270, amount: 50, limit: 20, answer: { kind: "unavailable", reason: "Could not reach Stellar testnet" } },
 ];
 const acts = [trade("a", "open", NOON, 0.1163), trade("b", "reduce", NOON + 60, 0.118), forced, trade("c", "open", NOON + 300, 0.117)];
-const days = historyOf({ acts, idle: [{ from: NOON, to: NOON + 50, times: 9 }] }, [tx("owner set_limits", NOON + 100)], NOON + 400);
+const log = { ...acts.reduce(append, EMPTY_LOG), idle: [{ from: NOON, to: NOON + 50, times: 9 }] };
+const days = historyOf(log, [tx("owner set_limits", NOON + 100)], NOON + 400);
 const rows = journalOf(days, asked);
 
 describe("the journal", () => {
@@ -48,12 +51,17 @@ describe("the journal", () => {
   });
 
   it("adds up only what really ended, and never calls silence a refusal", () => {
-    expect(totalsOf(days, rows)).toMatchObject({ trades: 1, won: 1, refused: 2, looked: 9 });
-    expect(totalsOf(days, rows).made).toBeCloseTo(0.146, 2);
+    const totals = totalsOf(log, days, asked, false);
+    expect(totals).toMatchObject({ trades: 1, won: 1, refused: 2, looked: 9 });
+    expect(totals.made).toBeCloseTo(0.146, 2);
+  });
+
+  it("claims no sum once closing the account sold a trade for a price nobody recorded", () => {
+    expect(totalsOf(log, days, [], true)).toMatchObject({ trades: 2, won: 1, made: null });
   });
 
   it("says a passer-by closed it, not the owner", () => {
-    const closed = journalOf(historyOf({ acts: [], idle: [] }, [tx("unwind (stranger)", NOON)], NOON), []);
+    const closed = journalOf(historyOf(EMPTY_LOG, [tx("unwind (stranger)", NOON)], NOON), []);
     expect(closed.map(({ tag }) => tag)).toEqual(["OTHER"]);
   });
 });

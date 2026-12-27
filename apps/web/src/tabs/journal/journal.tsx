@@ -3,6 +3,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { nameOf } from "@/app/account-words";
 import { useOwner } from "@/app/context";
 import { historyOf } from "@/app/history";
+import { closedAt, restartsOf } from "@/app/history-words";
 import { clockTime, dayName } from "@/lib/time";
 import { journalOf, resultText, totalsOf, type JournalRow, type RowKind, type Totals } from "@/app/journal";
 import { Button } from "@/components/ui/button";
@@ -41,9 +42,10 @@ export default function Journal() {
   const minute = Math.floor(now / 60) * 60;
   const days = useMemo(() => historyOf(log, txs, minute), [log, txs, minute]);
   const rows = useMemo(() => journalOf(days, asked), [days, asked]);
-  const totals = totalsOf(days, rows);
+  const totals = totalsOf(log, days, asked, closedAt(txs) !== null);
+  const restarts = useMemo(() => restartsOf(txs), [txs]);
+  const period = current?.since === "earlier start" ? "since an earlier start" : "since the account opened";
   const shown = filter === "all" ? rows : rows.filter(({ kind }) => kind === filter);
-  const brakeAt = current ? (current.row.usage.dailyLoss > 0n ? current.result + Number(current.row.usage.dailyLoss) / 1e7 - current.brakeSetAt : -current.brakeSetAt) : -0.5;
 
   return (
     <div className="grid h-full min-h-0 gap-2.5 md:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_clamp(396px,32.5vw,520px)]">
@@ -73,8 +75,8 @@ export default function Journal() {
         )}
       </Panel>
       <div className="flex min-h-0 flex-col gap-2.5 max-md:contents">
-        <Panel title="Result" note="since this page opened" className="h-64 shrink-0 max-md:order-1">
-          <div className="flex min-h-0 flex-1"><ResultCurve samples={samples} brakeAt={brakeAt} /></div>
+        <Panel title="Result" note={period} className="h-64 shrink-0 max-md:order-1">
+          <div className="flex min-h-0 flex-1"><ResultCurve samples={samples} brakeAt={current?.brakesAt ?? null} restarts={restarts} period={period} /></div>
         </Panel>
         <Panel title="In numbers" note={state && state.clockSpeed > 1 ? "times are the agent\u2019s clock" : undefined} className="max-md:order-3 md:flex-1">
           <PanelBody className="flex scroll-thin flex-col gap-3 overflow-y-auto">
@@ -96,7 +98,7 @@ export default function Journal() {
                 </SelectContent>
               </Select>
             )}
-            <Numbers totals={totals} result={current?.result ?? null} />
+            <div className="shrink-0"><Numbers totals={totals} result={current?.result ?? null} period={period} /></div>
             <p className="text-pretty text-muted-foreground">
               A trade’s result is from the price alone. Each order also pays a $0.01 fee, which the result above counts.
             </p>
@@ -107,9 +109,9 @@ export default function Journal() {
   );
 }
 
-function Numbers({ totals: { trades, won, made, refused, looked }, result }: { readonly totals: Totals; readonly result: number | null }) {
+function Numbers({ totals: { trades, won, made, refused, looked }, result, period }: { readonly totals: Totals; readonly result: number | null; readonly period: string }) {
   const lines: readonly (readonly [string, React.ReactNode])[] = [
-    ["Result now", result === null ? "\u2014" : signedUsd(result)],
+    [`Result ${period}`, result === null ? "\u2014" : signedUsd(result)],
     ["Trades finished", trades],
     ["Of those, made money", won],
     ["Made by trades", made === null ? "\u2014" : signedUsd(made)],

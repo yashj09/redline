@@ -10,7 +10,7 @@ import { Panel } from "@/terminal/panel";
 const TONES: Readonly<Record<Tag, string>> = {
   AGENT: "text-title",
   TRADE: "text-gain",
-  CHAIN: "text-line",
+  CHAIN: "text-foreground",
   BRAKE: "text-brake",
   PRICE: "text-brake",
   BEAT: "text-muted-foreground",
@@ -65,7 +65,7 @@ function Line({ line: { at, tag, text, times, refused } }: { readonly line: LogL
   return (
     <li className="flex gap-2 leading-[1.6]">
       <time className="shrink-0 text-faint">{clockTime(at, true)}</time>
-      <span className={cn("w-11 shrink-0", TONES[tag])}>{tag}</span>
+      <span className={cn("w-11 shrink-0", refused ? "text-line" : TONES[tag])}>{tag}</span>
       <span className={cn("min-w-0 truncate max-xl:whitespace-normal", refused && "font-bold text-line")} title={text}>
         {text}
         {times !== undefined && <span className="text-muted-foreground"> ×{times}</span>}

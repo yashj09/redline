@@ -4,6 +4,8 @@ import { fetchEarlierTrades, fetchPastTrades, fetchSpot, fetchTestnetLedger } fr
 const POLL_MS = 10_000;
 const RETRY_MS = 15_000;
 const MOST_TRIES = 4;
+/** After this long, the last hours are no longer the last hours. */
+const STALE_MS = 10 * 60_000;
 
 /** What the page reads from the public networks by itself. Null until it has it, or once it stops answering. */
 export interface MarketView {
@@ -18,7 +20,8 @@ export class MarketStore {
   private view: MarketView = { past: [], pastStatus: "loading", spot: null, ledger: null };
   private readonly listeners = new Set<() => void>();
   private started = false;
-  private earlier: Promise<readonly Candle[]> | null = null;
+  private pastAt = 0;
+  private hours: { readonly at: number; readonly candles: Promise<readonly Candle[]> } | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -37,17 +40,34 @@ export class MarketStore {
     }, POLL_MS);
   }
 
-  /** The hours before `past`, read once and only when something asks for them. */
-  readEarlier = (): Promise<readonly Candle[]> => {
-    const first = this.view.past[0];
-    if (!first) return Promise.resolve([]);
-    this.earlier ??= fetchEarlierTrades(first.at);
-    return this.earlier;
+  /** Real trades of most of a day up to now. Read only when something asks for them, and again once they are old. */
+  readHours = (): Promise<readonly Candle[]> => {
+    const now = Date.now();
+    if (!this.hours || now - this.hours.at > STALE_MS) {
+      const last = this.hours?.candles;
+      const candles = this.fetchHours().catch((error: unknown) => {
+        // The next one to ask tries again. Until that works, older hours are better than none.
+        this.hours = null;
+        if (last) return last;
+        throw error;
+      });
+      this.hours = { at: now, candles };
+    }
+    return this.hours.candles;
   };
+
+  private async fetchHours(): Promise<readonly Candle[]> {
+    const { past } = this.view;
+    const newest = past.length > 0 && Date.now() - this.pastAt < STALE_MS ? past : await fetchPastTrades();
+    const earlier = await fetchEarlierTrades(newest[0]!.at).catch(() => []);
+    return [...earlier, ...newest];
+  }
 
   private async readPast(attempt: number): Promise<void> {
     try {
-      this.set({ past: await fetchPastTrades(), pastStatus: "ready" });
+      const past = await fetchPastTrades();
+      this.pastAt = Date.now();
+      this.set({ past, pastStatus: "ready" });
     } catch {
       this.set({ pastStatus: "failed" });
       if (attempt < MOST_TRIES) setTimeout(() => void this.readPast(attempt + 1), RETRY_MS);

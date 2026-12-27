@@ -31,6 +31,8 @@ describe("web wire parse module", () => {
           unwindable: null,
           equity: "201500000",
           pnl: "1500000",
+          totalPnl: "1500000",
+          totalIsWhole: true,
           withdrawable: "171400000",
           position: {
             side: "long",

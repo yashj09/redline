@@ -40,7 +40,7 @@ Optional AI drafts Limits for Owner review and signature and explains Decisions.
 3. Press `x`, **Kill the agent**. Its Heartbeats stop, and anyone can then close the account. The money goes back to the Owner, less a small bounty.
 4. Open **Strategy** to start your own Agent and see what its Strategy would have done on recent real prices. **Journal** lists everything it did. **Contract** separates what is real from what is practice.
 
-`?` lists the keys and `Ctrl+K` or `Cmd+K` opens every command, including withdrawing and moving the limit. The hosted site runs the paper Agent inside your tab, with simulated fills and a clock that runs 10 times as fast. The chart starts with real XLM/USDC prices from the Stellar DEX. An amber line marks where the practice script takes over. Reloading clears everything.
+`?` lists the keys and `Ctrl+K` or `Cmd+K` opens every command, including withdrawing and moving the limit. The hosted site runs the paper Agent inside your tab, with simulated fills and a clock that runs 10 times as fast. The chart starts with real XLM/USDC prices from the Stellar DEX. An amber line marks where the practice script takes over. Reloading clears the Agent and its practice money, and keeps the setup choices you typed.
 
 ### On your machine
 

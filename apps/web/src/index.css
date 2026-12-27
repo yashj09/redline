@@ -39,7 +39,7 @@
   /* An empty part of a meter. */
   --trough: #141f2e;
 
-  /* The limit and a refusal. Nothing else is red. */
+  /* The limit and a refusal. Only the name in the header is red too. */
   --line: #ff4d42;
   --line-foreground: #140302;
   /* The agent's own brake, scripted prices, practice money, and anything that needs care. */
@@ -173,21 +173,30 @@
   scrollbar-color: var(--border) transparent;
 }
 
-/* The whole terminal fits a desktop screen, and a phone scrolls between its bars. */
+/* The whole terminal fits a desktop screen. One too short for that scrolls, and so does a phone, between its bars. */
 .terminal {
   display: flex;
   flex-direction: column;
   gap: 10px;
   height: 100dvh;
   min-width: 0;
+  min-height: 640px;
 }
 
 /* ---- Dashboard ---- */
+/* It fills the screen, or is as tall as its rows need when that is more. */
+.terminal:has(.dashboard) {
+  height: auto;
+  min-height: 100dvh;
+}
+.terminal > :has(> .dashboard) {
+  display: grid;
+  flex: 1 0 auto;
+}
 .dashboard {
   display: grid;
   gap: 10px;
-  height: 100%;
-  min-height: 0;
+  min-width: 0;
   grid-template-columns: minmax(0, 1fr) clamp(410px, 32.5vw, 520px);
 }
 .dashboard-prices,
@@ -198,16 +207,17 @@
   min-width: 0;
   min-height: 0;
 }
-.dashboard-prices { grid-template-rows: minmax(0, 1fr) 236px; }
+.dashboard-prices { grid-template-rows: minmax(190px, 1fr) 236px; }
 .dashboard-below { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
-/* The limit and the risks are as tall as what is in them. The agent gets the rest. */
-.dashboard-rules { grid-template-rows: auto auto minmax(0, 1fr); }
+/* The limit and the risks are as tall as what is in them. The agent gets the rest, and always enough for its numbers. */
+.dashboard-rules { grid-template-rows: auto auto minmax(150px, 1fr); }
+.dashboard [data-area="agent"] { contain: size; }
 .dashboard [data-area="limit"],
 .dashboard [data-area="risk"] { min-height: auto; overflow: visible; }
 
 /* A short screen keeps every number, and gives up the room around them. */
 @media (max-height: 800px) and (min-width: 768px) {
-  .dashboard-prices { grid-template-rows: minmax(0, 1fr) 176px; }
+  .dashboard-prices { grid-template-rows: minmax(190px, 1fr) 176px; }
   .dashboard header { padding-block: 5px; }
   .dashboard [data-slot="panel-body"] { padding-block: 6px; }
   .dashboard [data-area="limit"] .text-figure { font-size: 1.5rem; }
@@ -222,7 +232,7 @@
 
 @media (max-width: 1199px) and (min-width: 768px) {
   .dashboard { grid-template-columns: minmax(0, 1fr) 372px; }
-  .dashboard-below { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .dashboard-below { grid-template-columns: minmax(min(290px, 55%), 1fr) minmax(0, 1fr); }
 }
 
 /* A phone reads from the top: the limit, the drills, the price, the agent, its trade, its log. */
@@ -235,7 +245,6 @@
   .dashboard {
     display: flex;
     flex-direction: column;
-    height: auto;
   }
   .dashboard-prices,
   .dashboard-rules,
@@ -243,7 +252,7 @@
   .dashboard [data-slot="answer"] { height: 84px; }
   .dashboard [data-area="drills"] { order: 1; }
   .dashboard [data-area="chart"] { order: 2; }
-  .dashboard [data-area="agent"] { order: 3; }
+  .dashboard [data-area="agent"] { order: 3; contain: none; }
   .dashboard [data-area="position"] { order: 4; }
   .dashboard [data-area="risk"] { order: 5; }
   .dashboard [data-area="log"] { order: 6; }

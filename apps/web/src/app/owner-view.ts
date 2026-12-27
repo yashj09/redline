@@ -1,7 +1,7 @@
 import type { ConsoleMeta, ConsoleState, ContractId, DecisionView, StrategyOption, TxRecord } from "../lib/wire";
 import type { Candle } from "../market/candles";
 import type { Accounts } from "./account";
-import { EMPTY_LOG, type AgentLog } from "./agent-log";
+import { EMPTY_LOG, type AgentLog } from "./log";
 import { NO_ASK, type Answered, type Ask } from "./ask";
 import { lastDraft } from "./kept";
 import type { LogLine } from "./log-lines";
@@ -74,6 +74,13 @@ export type Task =
   | "explain"
   | "recall" | "open-loan" | "close-loan" | "adopt-loan" | "refinance";
 
+export interface Failed {
+  readonly task: Task;
+  readonly text: string;
+  /** Nobody said how it ended, so it may have happened. */
+  readonly unknown: boolean;
+}
+
 export interface OwnerView extends Feed {
   /** The page could not read the Agent at all. */
   readonly offline: string | null;
@@ -81,7 +88,7 @@ export interface OwnerView extends Feed {
   /** What a slow task is waiting for. */
   readonly waiting: string | null;
   /** Stays on screen until the owner acts again. */
-  readonly failure: { readonly task: Task; readonly text: string } | null;
+  readonly failure: Failed | null;
   readonly draft: Draft;
   /** Null until the owner touches a rule. */
   readonly edit: Edit | null;

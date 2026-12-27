@@ -1,6 +1,7 @@
 import { signedUsd, usd, xlmPrice } from "../lib/money";
 import { price18ToNumber, tokenAmountToNumber } from "../lib/units";
 import type { DecisionView } from "../lib/wire";
+import type { AgentLog } from "./log";
 import type { Answered } from "./ask";
 import type { Day, Entry } from "./history";
 
@@ -92,15 +93,15 @@ export interface Totals {
   readonly lookedHolding: number;
 }
 
-export function totalsOf(days: readonly Day[], rows: readonly JournalRow[]): Totals {
-  const closed = rows.filter(({ entry, open }) => entry?.trade !== undefined && !open);
-  const made = closed.reduce<number | null>((sum, { result }) => (sum === null || result === null ? null : sum + result), 0);
+/** `closed` is when the account has ended, which sold whatever was still open. */
+export function totalsOf({ tally }: AgentLog, days: readonly Day[], asked: readonly Answered[], closed: boolean): Totals {
   const holding = days.reduce((sum, { idle }) => sum + idle.holding, 0);
+  const soldAtTheEnd = closed ? Object.keys(tally.held).length : 0;
   return {
-    trades: closed.length,
-    won: closed.filter(({ result }) => result !== null && result >= 0.005).length,
-    made,
-    refused: rows.filter(({ refused }) => refused).reduce((sum, { entry }) => sum + Math.max(1, entry?.decisions.length ?? 1), 0),
+    trades: tally.trades + soldAtTheEnd,
+    won: tally.won,
+    made: soldAtTheEnd > 0 ? null : tally.made,
+    refused: tally.refused + asked.filter(({ answer }) => answer.kind === "refused").length,
     looked: holding + days.reduce((sum, { idle }) => sum + idle.flat, 0),
     lookedHolding: holding,
   };

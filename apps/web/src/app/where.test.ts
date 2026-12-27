@@ -6,7 +6,7 @@ import { whyNot, type OwnerAction } from "./where";
 const usdc = (dollars: number) => BigInt(Math.round(dollars * 1e7));
 const row = (mandateId: string, lifecycle: string, loan: object | null = null) => ({
   mandateId, lifecycle, strategyKind: "hedge", mode: lifecycle === "Active" ? "Normal" : "Stopped", unwindable: null,
-  agentRunning: lifecycle === "Active", agentStatus: "running", equity: usdc(20), pnl: 0n, withdrawable: usdc(20), position: null,
+  agentRunning: lifecycle === "Active", agentStatus: "running", equity: usdc(20), pnl: 0n, totalPnl: 0n, totalIsWhole: true, withdrawable: usdc(20), position: null,
   limits: {
     maxOrderNotional: usdc(20), maxPositionNotional: usdc(20), maxDailyLoss: usdc(1), maxDrawdownBps: 500, unwindBounty: usdc(0.1),
     heartbeatLedgers: 12, expiresAtLedger: 90_000,

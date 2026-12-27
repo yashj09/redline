@@ -3,6 +3,7 @@ import type { Account } from "@/app/account";
 import { attentionWords } from "@/app/attention-words";
 import { useOwner } from "@/app/context";
 import { go } from "@/app/route";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -22,13 +23,13 @@ export function Needs({ account }: { readonly account: Account }) {
   const more = account.status === "error" || account.status === "closing-only" ? ` ${lead} ${body}` : "";
   const busy = view.busy !== null;
   return (
-    <div role="alert" className="flex items-center justify-between gap-x-6 gap-y-2 border border-brake bg-card px-3.5 py-2 max-lg:flex-col max-lg:items-stretch md:mx-3.5">
+    <Alert variant="banner" className="md:mx-3.5 md:w-auto">
       <div className="flex min-w-0 flex-col gap-1">
-        <h1 className="text-base font-bold text-brake">{title}</h1>
-        <p className="text-pretty">{sub}{more}</p>
+        <AlertTitle><h1>{title}</h1></AlertTitle>
+        <AlertDescription>{sub}{more}</AlertDescription>
         <Agents />
       </div>
-      <div className="flex shrink-0 flex-wrap gap-2.5">
+      <AlertAction>
         {again && (
           <Button variant="next" size="lg" disabled={busy} onClick={() => void store.again()}>
             {view.busy === "again" && <Spinner data-icon="inline-start" />}
@@ -37,8 +38,8 @@ export function Needs({ account }: { readonly account: Account }) {
         )}
         {rules && <Button variant="secondary" size="lg" disabled={busy} onClick={() => go("strategy")}>Change the rules</Button>}
         <Button variant={again ? "secondary" : "next"} size="lg" disabled={busy} onClick={() => show("withdraw")}>{out}</Button>
-      </div>
-    </div>
+      </AlertAction>
+    </Alert>
   );
 }
 

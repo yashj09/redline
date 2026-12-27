@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { wordsFor } from "@/app/strategy-words";
 import type { Draft } from "@/app/rules";
 import { useOwner } from "@/app/context";
@@ -12,20 +12,37 @@ import { Panel, PanelBody } from "@/terminal/panel";
 import { useTerminal } from "@/terminal/terminal-context";
 
 const SETTLE_MS = 250;
+/** The store reads the prices again only when they are old. */
+const LOOK_AGAIN_MS = 60_000;
 const NONE: readonly never[] = [];
 
 /** Runs the chosen strategy's own code over the last real prices, and draws what it would have done. */
 export function PastPanel({ draft }: { readonly draft: Draft }) {
-  const { market: { past: newest, pastStatus }, readEarlier } = useTerminal();
-  const [earlier, setEarlier] = useState<readonly Candle[]>(NONE);
-  const past = useMemo(() => [...earlier, ...newest], [earlier, newest]);
+  const { market: { past: newest, pastStatus }, readHours } = useTerminal();
+  const [hoursPast, setHoursPast] = useState<readonly Candle[]>(NONE);
+  const past = hoursPast.length > 0 ? hoursPast : newest;
   const { view } = useOwner();
-  const [answer, setAnswer] = useState<PastAnswer | null>(null);
   const { strategy, limit, brake, leverage, deposit } = draft;
+  /** What the answer is about. An answer to other rules is not shown for these. */
+  const question = [strategy, limit, brake, leverage, deposit].join(" ");
+  const [answered, setAnswered] = useState<{ readonly question: string; readonly answer: PastAnswer } | null>(null);
+  const answer = answered?.question === question ? answered.answer : null;
 
   useEffect(() => {
-    void readEarlier().then(setEarlier, () => undefined);
-  }, [readEarlier, newest]);
+    let gone = false;
+    const read = () => {
+      if (document.visibilityState !== "visible") return;
+      void readHours().then((candles) => { if (!gone) setHoursPast(candles); }, () => undefined);
+    };
+    read();
+    const timer = setInterval(read, LOOK_AGAIN_MS);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, [readHours, newest]);
 
   useEffect(() => {
     if (past.length === 0) return;
@@ -33,14 +50,14 @@ export function PastPanel({ draft }: { readonly draft: Draft }) {
     const timer = setTimeout(async () => {
       const { runPast } = await import("@/market/past-run");
       const next = await runPast(past, draft).catch((): PastAnswer => ({ kind: "cannot", why: "These rules can\u2019t be tried." }));
-      if (!stale) setAnswer(next);
+      if (!stale) setAnswered({ question, answer: next });
     }, SETTLE_MS);
     return () => {
       stale = true;
       clearTimeout(timer);
     };
     // The rules a past price can test. The others are about people and time.
-  }, [past, strategy, limit, brake, leverage, deposit]);
+  }, [past, question]);
 
   const { name } = wordsFor(strategy, view.options);
   const hours = past.length === 0 ? 0 : Math.round((past.at(-1)!.at - past[0]!.at) / 3_600);

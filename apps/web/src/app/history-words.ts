@@ -49,11 +49,13 @@ export function makeUp({ intentKind, intentSide, fill, behind }: DecisionView): 
 export function ruleCheck(decision: DecisionView, live: boolean): string {
   const { asked, verdictDetail, txStatus } = decision;
   const amount = asked === undefined ? "The trade" : usd(tokenAmountToNumber(asked));
-  if (decision.intentKind === "reduce") return "Selling is always allowed while it has a fresh signed price.";
-  if (decision.verdictKind === "allowed" && txStatus !== "FAILED") return `${amount} was inside your limit. Allowed.`;
+  const sale = decision.intentKind === "reduce";
+  const passed = decision.verdictKind === "allowed" && txStatus !== "FAILED";
+  if (sale && passed) return "A sale adds nothing to the market, so your limit lets it through. It only needs an agent that isn\u2019t paused or stopped. Allowed.";
+  if (passed) return `${amount} was inside your limit. Allowed.`;
   const code = /#(\d+)\b/.exec(why(decision))?.[1];
   const contract = live ? "The contract" : "The practice contract";
-  if (code) return `${contract} answered with error ${code}. Nothing was bought.`;
+  if (code) return `${contract} answered with error ${code}. Nothing was ${sale ? "sold" : "bought"}.`;
   return verdictDetail.startsWith("chain") ? "It never reached the contract." : "The agent\u2019s own check stopped it before it was sent.";
 }
 
@@ -95,6 +97,13 @@ export function ownerWords(tx: TxRecord): Words | null {
 /** When the account closed, or null while it is open. */
 export const closedAt = (txs: readonly TxRecord[]): number | null =>
   txs.find((tx) => tx.status === "SUCCESS" && /^(owner unwind|unwind \(stranger\))/.test(plainLabel(tx)))?.at ?? null;
+
+/** When the owner let it trade again. The first time was part of setting it up. */
+export function restartsOf(txs: readonly TxRecord[]): readonly number[] {
+  const starts = txs.filter((tx) => tx.status === "SUCCESS" && /^owner set_mode\(Normal\)/.test(plainLabel(tx))).map(({ at }) => at).sort((a, b) => a - b);
+  const sinceItWasMade = txs.some((tx) => /^deploy Mandate/.test(plainLabel(tx)));
+  return sinceItWasMade ? starts.slice(1) : starts;
+}
 
 /** What the owner, or a passer-by, did to the account. Trades and check-ins are not here. */
 export function ownerActs(txs: readonly TxRecord[]): readonly Entry[] {
