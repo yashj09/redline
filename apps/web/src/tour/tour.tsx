@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import { driver, type Driver } from "driver.js";
-import { ASKED_LIMIT } from "@/app/ask";
 import { useOwner } from "@/app/context";
 import { useTab } from "@/app/route";
 import { buttonVariants } from "@/components/ui/button";
@@ -12,35 +11,33 @@ const ASKING = { nextBtnText: "Asking", disableButtons: ["next" as const] };
 
 /** Shows a newcomer around, and ends on any way out: Done, the cross, Escape or a click beside it. */
 export default function Tour({ onEnd }: { readonly onEnd: () => void }) {
-  const { drill } = useTerminal();
-  const { view, live } = useOwner();
-  const { ask, accounts: { current } } = view;
+  const { act } = useTerminal();
+  const { ask } = useOwner().view;
   const tab = useTab();
   const guide = useRef<Driver | null>(null);
   const waiting = useRef(false);
-  const limit = current?.limit ?? ASKED_LIMIT;
-  const latest = useRef({ drill, onEnd, limit, live });
-  latest.current = { drill, onEnd, limit, live };
+  const latest = useRef({ act, onEnd });
+  latest.current = { act, onEnd };
 
   useEffect(() => {
     const askIt = () => {
       if (waiting.current) return;
       waiting.current = true;
       guide.current?.updatePopover(ASKING);
-      latest.current.drill("break");
+      latest.current.act("break");
     };
     const next = () => (guide.current?.getActiveIndex() === ASK_STEP ? askIt() : guide.current?.moveNext());
     const press = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() === "b" && !event.metaKey && !event.ctrlKey && !event.altKey && guide.current?.getActiveIndex() === ASK_STEP) askIt();
     };
     const tour = driver({
-      steps: tourSteps(latest.current),
+      steps: tourSteps(),
       animate: !matchMedia("(prefers-reduced-motion: reduce)").matches,
       duration: 250,
       overlayColor: "#000",
-      overlayOpacity: 0.62,
+      overlayOpacity: 0.55,
       stagePadding: 4,
-      stageRadius: 0,
+      stageRadius: 3,
       popoverOffset: 12,
       disableActiveInteraction: true,
       skipMissingElement: true,

@@ -76,7 +76,7 @@ export function Chart({ candles, marks, entry, whole, label, className }: ChartP
 function Reading({ candle: { at, open, high, low, close, scripted } }: { readonly candle: Candle }) {
   const values = [["O", open], ["H", high], ["L", low], ["C", close]] as const;
   return (
-    <p aria-live="polite" className="absolute top-2 left-2 flex flex-wrap gap-x-3 border bg-card px-2 py-1 text-xs">
+    <p aria-live="polite" className="absolute top-2 left-2 flex flex-wrap gap-x-3 border border-edge bg-popover px-2 py-1 text-xs">
       <span>{clockTime(at)}</span>
       {values.map(([name, value]) => (
         <span key={name}>

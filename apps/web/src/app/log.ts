@@ -13,9 +13,11 @@ export interface Tally {
   readonly won: number;
   readonly made: number;
   readonly refused: number;
+  /** Orders that went through. Each one costs a fee. */
+  readonly orders: number;
 }
 
-export const NO_TALLY: Tally = { held: {}, trades: 0, won: 0, made: 0, refused: 0 };
+export const NO_TALLY: Tally = { held: {}, trades: 0, won: 0, made: 0, refused: 0, orders: 0 };
 
 /** Looks in a row that led to nothing. */
 export interface IdleRun {

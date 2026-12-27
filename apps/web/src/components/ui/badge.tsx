@@ -14,9 +14,10 @@ const badgeVariants = cva(
         destructive:
           "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
         /** Always on screen while the money is not real. */
-        practice: "border-brake text-brake",
-        testnet: "border-title text-title",
-        real: "border-gain text-gain",
+        practice: "h-7 gap-2 border-brake/35 bg-brake/10 px-2.5 font-semibold text-brake",
+        testnet: "h-7 gap-2 border-primary/35 bg-primary/10 px-2.5 font-semibold text-primary",
+        real: "border-gain/40 text-gain",
+        simulated: "border-brake/40 text-brake",
         outline:
           "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
         ghost:

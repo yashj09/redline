@@ -4,18 +4,19 @@ import { go } from "@/app/route";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { shortUsd, usd } from "@/lib/money";
 import { useWhyNot } from "@/terminal/bottom-bar";
-import { hasKey } from "@/app/drills";
-import { DRILL_KEYS, MONEY_KEYS, TAB_KEYS, TOUR_KEY } from "@/terminal/keys";
+import { keyOf } from "@/app/status";
+import { DETAILS_KEY, MONEY_KEYS, TAB_KEYS, TOUR_KEY } from "@/terminal/keys";
 import { useTerminal, type WindowName } from "@/terminal/terminal-context";
-import { useDrills } from "@/terminal/use-drills";
+import { useStatus } from "@/terminal/use-status";
 
 const TOO_MUCH = 2.5;
 
 /** Everything the terminal can do, in one list to search. What does not apply says why. */
 export function Commands({ open, onOpenChange }: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
   const { store, view, live } = useOwner();
-  const { show, drill, tour, send } = useTerminal();
-  const { drills } = useDrills();
+  const { show, act, tour, send } = useTerminal();
+  const { status: { step, more }, drills } = useStatus();
+  const ways = [step, ...more].filter((way) => way.act !== null && !drills.some(({ action }) => action === way.act));
   const { accounts: { all, current }, busy, state, options } = view;
   const scripted = state?.feed?.source === "scenario";
   const tooMuch = Math.round((current?.limit ?? 20) * TOO_MUCH);
@@ -31,11 +32,21 @@ export function Commands({ open, onOpenChange }: { readonly open: boolean; reado
         <CommandInput placeholder="Type a command" />
         <CommandList>
           <CommandEmpty>No command has that name.</CommandEmpty>
-          <CommandGroup heading="Drills">
-            {drills.map(({ label, action, why }, place) => (
-              <CommandItem key={DRILL_KEYS[place]!.key} value={label} disabled={!action} onSelect={run(() => action && drill(action))}>
+          {ways.length > 0 && (
+            <CommandGroup heading="What to do next">
+              {ways.map(({ label, act: what, key }) => (
+                <CommandItem key={label} value={label} disabled={busy !== null} onSelect={run(() => what && act(what))}>
+                  {label}
+                  <CommandShortcut>{key ?? ""}</CommandShortcut>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+          <CommandGroup heading="Safety tests">
+            {drills.map(({ label, action, why }) => (
+              <CommandItem key={action} value={label} disabled={why !== null} onSelect={run(() => act(action))}>
                 {label}
-                <CommandShortcut>{why || (hasKey(place, live) ? DRILL_KEYS[place]!.key : "")}</CommandShortcut>
+                <CommandShortcut>{why ?? keyOf(action, live) ?? ""}</CommandShortcut>
               </CommandItem>
             ))}
             {["20.00", "20.01"].map((amount) => (
@@ -69,6 +80,10 @@ export function Commands({ open, onOpenChange }: { readonly open: boolean; reado
                 <CommandShortcut>{key}</CommandShortcut>
               </CommandItem>
             ))}
+            <CommandItem disabled={!current} onSelect={() => show("details")}>
+              Details of this agent
+              <CommandShortcut>{DETAILS_KEY.key}</CommandShortcut>
+            </CommandItem>
             <CommandItem value="Tour of the terminal" onSelect={run(tour)}>
               Take the tour
               <CommandShortcut>{TOUR_KEY.key}</CommandShortcut>

@@ -7,14 +7,14 @@ const progressVariants = cva("flex flex-wrap gap-3", {
     variant: {
       default: "",
       /** Money in the market, and the contract's own rules. */
-      contract: "**:data-[slot=progress-indicator]:bg-title",
+      contract: "**:data-[slot=progress-indicator]:bg-held",
       /** The agent's own brake. */
       agent: "**:data-[slot=progress-indicator]:bg-brake",
     },
     size: {
       default: "",
       /** A bar inside a row of a table. */
-      row: "**:data-[slot=progress-track]:h-2.25 **:data-[slot=progress-track]:bg-trough",
+      row: "**:data-[slot=progress-track]:h-2 **:data-[slot=progress-track]:bg-trough",
     },
   },
   defaultVariants: {

@@ -16,11 +16,14 @@ export interface AgentNumber {
 export interface AgentThought {
   readonly numbers: readonly AgentNumber[];
   readonly word: "HOLD" | "WAIT" | "BUY" | "SELL" | "SHORT" | "CLOSE" | "BLOCKED" | "OFF";
-  /** Finishes the decision in plain words. */
+  /** The decision in one plain sentence. */
   readonly why: string;
   /** The one number worth a line in the log. */
   readonly headline: string;
 }
+
+/** For a decision whose note holds no number to explain it. */
+const STILL = "Its reason to hold still stands.";
 
 const NUMBER = "(-?\\d+(?:\\.\\d+)?)";
 const read = (rationale: string, name: string): number | null => {
@@ -52,8 +55,8 @@ const trend: Reader = (rationale, held) => {
   ];
   return {
     numbers,
-    holding: spread === null ? "long" : spread > 0 ? "long, still rising" : "long, the rise has slowed",
-    waiting: warming ? `reading its first prices, ${warming[1]} of ${warming[2]}` : "not rising fast enough",
+    holding: spread === null || spread > 0 ? "The price is still rising." : "The rise has slowed.",
+    waiting: warming ? `It is reading its first prices, ${warming[1]} of ${warming[2]}.` : "The price isn\u2019t rising fast enough.",
     headline: spread === null ? "" : `spread ${signedBps(spread)}`,
   };
 };
@@ -65,8 +68,8 @@ const breakout: Reader = (rationale, held, price) => {
   if (!fast || !slow) {
     return {
       numbers: [{ name: "price", value: xlmPrice(price) }, ...(seen ? [{ name: "prices read", value: `${seen} of ${needed}` }] : [])],
-      holding: held ?? "",
-      waiting: "learning what a quiet price looks like",
+      holding: STILL,
+      waiting: "It is learning what a quiet price looks like.",
       headline: seen ? `${seen} of ${needed} prices read` : "",
     };
   }
@@ -78,8 +81,8 @@ const breakout: Reader = (rationale, held, price) => {
       { name: "usual", value: `${quiet.toFixed(1)} bps` },
       { name: "jump", value: `${jump.toFixed(1)}x`, note: held ? "" : `trades above ${times ?? 1.4}x` },
     ],
-    holding: `${held}, the jump is still going`,
-    waiting: rationale.includes("inside channel") ? "fast, but still inside its range" : "the price is quiet",
+    holding: "The jump is still going.",
+    waiting: rationale.includes("inside channel") ? "The price moves fast, but inside its usual range." : "The price is quiet.",
     headline: `moves ${jump.toFixed(1)}x the usual`,
   };
 };
@@ -89,8 +92,8 @@ const basis: Reader = (rationale, held, price) => {
   if (gap === null) {
     return {
       numbers: [{ name: "price", value: xlmPrice(price) }],
-      holding: held ?? "",
-      waiting: "no SDEX price to compare with",
+      holding: STILL,
+      waiting: "It has no SDEX price to compare with.",
       headline: "no SDEX price",
     };
   }
@@ -104,22 +107,22 @@ const basis: Reader = (rationale, held, price) => {
         note: held ? `closes within ${BASIS.closeAt} bps` : `trades past ${BASIS.tradeAt} bps`,
       },
     ],
-    holding: `${held}, the gap has not closed`,
-    waiting: "the gap is too small",
+    holding: "The gap has not closed yet.",
+    waiting: "The gap is too small.",
     headline: `gap ${signedBps(gap)}`,
   };
 };
 
-const carry: Reader = (rationale, held, price) => {
+const carry: Reader = (rationale, _, price) => {
   const [, side, apr] = new RegExp(`(long|short) funding=${NUMBER}bps APR`).exec(rationale) ?? [];
   const yearly = apr === undefined ? null : `${(Number(apr) / 100).toFixed(2)}% a year`;
   return {
     numbers: [
       { name: "price", value: xlmPrice(price) },
-      { name: "funding", value: yearly ?? "none to read", note: yearly ? `${side}, trades above 10%` : "" },
+      { name: "funding", value: yearly ? `${yearly} for ${side}s` : "none to read", note: yearly ? "trades above 10%" : "" },
     ],
-    holding: `${held}, still being paid`,
-    waiting: /missing perp|unknown funding|stale perp/.test(rationale) ? "no payments between traders to collect" : "the payments are too small",
+    holding: "It is still being paid.",
+    waiting: /missing perp|unknown funding|stale perp/.test(rationale) ? "There are no payments between traders to collect." : "The payments are too small.",
     headline: yearly ? `funding ${yearly}` : "no funding to collect",
   };
 };
@@ -130,8 +133,8 @@ const hedge: Reader = (rationale, held, price) => {
   if (health === null) {
     return {
       numbers: [{ name: "price", value: xlmPrice(price) }, { name: "loan", value: "none" }],
-      holding: held ?? "",
-      waiting: "there is no loan to protect",
+      holding: STILL,
+      waiting: "There is no loan to protect.",
       headline: "no loan to protect",
     };
   }
@@ -141,8 +144,8 @@ const hedge: Reader = (rationale, held, price) => {
       { name: "price", value: xlmPrice(price) },
       ...(covered === null ? [] : [{ name: "covered", value: `${covered}%` }]),
     ],
-    holding: "short, covering the loan",
-    waiting: "the loan is safe",
+    holding: "It covers the loan.",
+    waiting: "The loan is safe.",
     headline: `loan health ${health.toFixed(2)}`,
   };
 };
@@ -150,13 +153,13 @@ const hedge: Reader = (rationale, held, price) => {
 const READERS: Readonly<Record<string, Reader>> = { trend, breakout, basis, carry, hedge };
 
 function decided({ intentKind, intentSide, intentTo, verdictKind, txStatus, rationale }: DecisionView, held: Side | null, words: ReturnType<Reader>): Pick<AgentThought, "word" | "why"> {
-  if (intentKind === "open" && (verdictKind === "blocked" || txStatus === "FAILED")) return { word: "BLOCKED", why: "it asked, and the answer was no" };
-  if (intentKind === "open") return intentSide === "short" ? { word: "SHORT", why: "the price is falling" } : { word: "BUY", why: "the price is rising" };
-  if (intentKind === "reduce") return intentSide === "short" ? { word: "CLOSE", why: "the reason is gone" } : { word: "SELL", why: "the reason is gone" };
-  if (intentKind === "set-mode") return { word: "OFF", why: intentTo === "ReduceOnly" ? "past its brake, closing only" : "it stopped itself" };
-  if (/mode=(Stopped|Paused)/.test(rationale)) return { word: "OFF", why: rationale.includes("Paused") ? "paused, the price stopped" : "locked, only you can restart it" };
-  if (rationale.includes("mode=ReduceOnly")) return { word: "OFF", why: "closing only, it can\u2019t buy" };
-  if (rationale.includes("position locked until")) return { word: "HOLD", why: `${held ?? "a trade"}, too new to sell` };
+  if (intentKind === "open" && (verdictKind === "blocked" || txStatus === "FAILED")) return { word: "BLOCKED", why: "It asked, and the answer was no." };
+  if (intentKind === "open") return intentSide === "short" ? { word: "SHORT", why: "The price is falling." } : { word: "BUY", why: "The price is rising." };
+  if (intentKind === "reduce") return intentSide === "short" ? { word: "CLOSE", why: "The reason for the trade is gone." } : { word: "SELL", why: "The reason for the trade is gone." };
+  if (intentKind === "set-mode") return { word: "OFF", why: intentTo === "ReduceOnly" ? "It is past its brake, so it can only sell." : "It stopped itself." };
+  if (/mode=(Stopped|Paused)/.test(rationale)) return { word: "OFF", why: rationale.includes("Paused") ? "It is paused, because the price stopped." : "It is locked. Only you can restart it." };
+  if (rationale.includes("mode=ReduceOnly")) return { word: "OFF", why: "It can only sell now." };
+  if (rationale.includes("position locked until")) return { word: "HOLD", why: "The trade is too new to sell." };
   return held ? { word: "HOLD", why: words.holding } : { word: "WAIT", why: words.waiting };
 }
 

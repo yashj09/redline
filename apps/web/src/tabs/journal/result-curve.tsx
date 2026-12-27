@@ -12,7 +12,7 @@ interface ResultCurveProps {
   readonly period: string;
 }
 
-const PAD = { top: 16, right: 62, bottom: 24, left: 10 };
+const PAD = { top: 18, right: 62, bottom: 24, left: 20 };
 /** The brake is drawn while it is this near. Further off it would flatten the curve. */
 const NEAR = 4;
 /** Pixels the words next to a line need. */
@@ -61,7 +61,7 @@ export function ResultCurve({ samples, brakeAt, restarts, period }: ResultCurveP
   return (
     <div ref={ref} role="img" aria-label={label} className="relative min-h-0 flex-1 cursor-crosshair touch-pan-y" onPointerMove={point} onPointerDown={point} onPointerLeave={() => setPicked(null)}>
       {width > 0 && first && last && (
-        <svg width={width} height={height} className="absolute inset-0 text-xs">
+        <svg width={width} height={height} className="absolute inset-0 text-2xs">
           <line x1={0} x2={right} y1={y(0)} y2={y(0)} className="stroke-border" />
           <text x={right + 8} y={y(0)} dominantBaseline="middle" className="fill-muted-foreground">$0.00</text>
           {seen.map((at, i) => (
@@ -98,9 +98,9 @@ export function ResultCurve({ samples, brakeAt, restarts, period }: ResultCurveP
             fill="none"
             strokeWidth={2}
             strokeLinejoin="round"
-            className="stroke-title"
+            className="stroke-held"
           />
-          <circle cx={x(last.at)} cy={y(last.result)} r={4} strokeWidth={2} className="fill-title stroke-card" />
+          <circle cx={x(last.at)} cy={y(last.result)} r={4} strokeWidth={2} className="fill-held stroke-card" />
           {Math.abs(y(last.result) - y(0)) > 14 && Math.abs(last.result) >= 0.005 && (
             <text x={right + 8} y={y(last.result)} dominantBaseline="middle" className="fill-foreground font-bold">{signedUsd(last.result)}</text>
           )}
@@ -115,7 +115,7 @@ export function ResultCurve({ samples, brakeAt, restarts, period }: ResultCurveP
         </svg>
       )}
       {read && (
-        <p className="absolute top-2 left-2 flex gap-3 border bg-card px-2 py-1 text-xs">
+        <p className="absolute top-2 left-2 flex gap-3 border border-edge bg-popover px-2 py-1 text-xs">
           <span>{clockTime(read.at, true)}</span>
           <b className="font-bold">{signedUsd(read.result)}</b>
         </p>

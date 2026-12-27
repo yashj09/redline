@@ -1,13 +1,10 @@
 import { price18ToNumber, tokenAmountToNumber } from "../lib/units";
 import type { FeedView, LoanRow } from "../lib/wire";
-import { usd, xlmPrice } from "../lib/money";
+import { usd, xlm, xlmPrice } from "../lib/money";
 import type { Account } from "./account";
 import { GUARD } from "./rules";
 
 export const yearly = (percent: number | null): string => (percent === null ? "an unknown rate" : `${percent.toFixed(2)}% a year`);
-
-export const xlm = (stroops: bigint): string =>
-  `${(Number(stroops) / 1e7).toLocaleString("en-US", { maximumFractionDigits: 0 })} XLM`;
 
 /** Health falls with the price, in a straight line, and Blend may sell at 1. */
 const priceAtHealth = (price: number, health: number, target: number): string => xlmPrice((price * target) / health);

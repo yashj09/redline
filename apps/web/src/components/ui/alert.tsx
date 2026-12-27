@@ -10,9 +10,6 @@ const alertVariants = cva(
         default: "bg-card text-card-foreground",
         destructive:
           "border-brake bg-card *:data-[slot=alert-title]:text-brake *:[svg]:text-brake",
-        /** Stands where the headline stood: what the agent needs from its owner, with the ways to answer. */
-        banner:
-          "flex items-center justify-between gap-x-6 gap-y-2 border-brake bg-card px-3.5 has-data-[slot=alert-action]:pr-3.5 max-lg:flex-col max-lg:items-stretch **:data-[slot=alert-title]:text-base **:data-[slot=alert-title]:font-bold **:data-[slot=alert-title]:text-brake **:data-[slot=alert-description]:text-foreground **:data-[slot=alert-action]:static **:data-[slot=alert-action]:flex **:data-[slot=alert-action]:shrink-0 **:data-[slot=alert-action]:flex-wrap **:data-[slot=alert-action]:gap-2.5",
       },
     },
     defaultVariants: {

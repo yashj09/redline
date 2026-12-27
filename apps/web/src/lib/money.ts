@@ -12,6 +12,9 @@ export const signedUsd = (amount: number): string => {
   return `${cents < 0 ? "\u2212" : "+"}${usd(amount)}`;
 };
 
+export const xlm = (stroops: bigint): string =>
+  `${(Number(stroops) / 1e7).toLocaleString("en-US", { maximumFractionDigits: 0 })} XLM`;
+
 export const xlmPrice = (price: number): string => `$${price.toFixed(5)}`;
 
 /** The same with a sign, for a gap or a spread. */

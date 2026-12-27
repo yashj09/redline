@@ -44,7 +44,7 @@ export interface View {
 }
 
 /** Room for the prices on the right and the times below. */
-export const AXIS = { right: 78, bottom: 26, top: 14, left: 10 };
+export const AXIS = { right: 72, bottom: 26, top: 14, left: 10 };
 const STEP = 9;
 const THINNEST = 4;
 const PAD = 0.09;

@@ -4,7 +4,7 @@ import { useOwner } from "@/app/context";
 import { useTab } from "@/app/route";
 import { Boundary } from "@/terminal/boundary";
 import { useTerminal } from "@/terminal/terminal-context";
-import { useDrills } from "@/terminal/use-drills";
+import { useStatus } from "@/terminal/use-status";
 import { hadTour, keepTour } from "./seen";
 
 const loadTour = () => import("./tour");
@@ -48,7 +48,7 @@ export function TourHost() {
 
 /** The agent is trading, so every step has something to show. */
 function useReadyForTour(): boolean {
-  const { phase } = useDrills();
+  const { phase } = useStatus();
   return useTab() === "dashboard" && phase === "trading";
 }
 

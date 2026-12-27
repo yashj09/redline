@@ -1,8 +1,7 @@
-import { usd } from "../lib/money";
+import { usd, xlm } from "../lib/money";
 import { tokenAmountToNumber } from "../lib/units";
 import type { ContractId } from "../lib/wire";
 import type { Account } from "./account";
-import { xlm } from "./loan-words";
 import { cents } from "./rules";
 
 export interface Taking {

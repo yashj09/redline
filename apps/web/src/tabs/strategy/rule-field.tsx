@@ -15,16 +15,19 @@ interface RuleFieldProps {
   readonly onBlur?: () => void;
 }
 
-/** One rule on one line: its name, the number, and what the number does. */
+/** One rule on one line: its name with what it does, and the number. */
 export function RuleField({ id, label, value, before, after, note, problem = null, disabled = false, whole = false, onChange, onBlur }: RuleFieldProps) {
   return (
     <Field
       data-invalid={problem !== null}
       data-disabled={disabled}
-      className="grid grid-cols-[minmax(0,1fr)_140px] items-center gap-x-5 gap-y-1 *:w-auto xl:grid-cols-[9.75rem_140px_minmax(0,1fr)]"
+      className="grid grid-cols-[minmax(0,1fr)_7.875rem] items-center gap-x-4 gap-y-0 border-b border-hair py-2.5 *:w-auto last:border-b-0 max-lg:grid-cols-[minmax(0,1fr)_6.75rem] max-lg:py-1 short:py-1.5"
     >
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <InputGroup>
+      <div className="flex min-w-0 flex-col gap-0.5 *:w-auto">
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        {problem ? <FieldError id={`${id}-note`}>{problem}</FieldError> : <FieldDescription id={`${id}-note`} className="max-lg:group-data-[notes=off]/rules:hidden">{note}</FieldDescription>}
+      </div>
+      <InputGroup className="h-10 short:h-9">
         {before && (
           <InputGroupAddon>
             <InputGroupText>{before}</InputGroupText>
@@ -32,7 +35,7 @@ export function RuleField({ id, label, value, before, after, note, problem = nul
         )}
         <InputGroupInput
           id={id}
-          className="font-bold"
+          variant="amount"
           inputMode={whole ? "numeric" : "decimal"}
           autoComplete="off"
           value={value}
@@ -48,9 +51,6 @@ export function RuleField({ id, label, value, before, after, note, problem = nul
           </InputGroupAddon>
         )}
       </InputGroup>
-      <div className="max-xl:col-span-full">
-        {problem ? <FieldError id={`${id}-note`}>{problem}</FieldError> : <FieldDescription id={`${id}-note`}>{note}</FieldDescription>}
-      </div>
     </Field>
   );
 }

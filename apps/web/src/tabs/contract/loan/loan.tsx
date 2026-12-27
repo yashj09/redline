@@ -25,12 +25,12 @@ export function LoanPanel({ account }: { readonly account: Account }) {
   const { loanTx } = view;
 
   return (
-    <Panel title="Loan and idle money" note="on Blend" className="xl:min-h-0 xl:flex-1">
-      <div className="min-h-0 flex-1 scroll-thin overflow-y-auto">
-        <div className="px-3.5 pt-3 empty:hidden">
+    <Panel title="Loan and idle money" note="on Blend" className="shrink-0">
+      <div>
+        <div className="px-5 max-lg:px-3.5 pt-3 empty:hidden">
           <Failure tasks={["recall", "open-loan", "close-loan", "adopt-loan", "refinance"]} />
         </div>
-        {loanTx && <p className="px-3.5 pt-3"><b className="font-bold">Done.</b> <TxLink tx={loanTx} /></p>}
+        {loanTx && <p className="px-5 max-lg:px-3.5 pt-3"><b className="font-bold">Done.</b> <TxLink tx={loanTx} /></p>}
         {loan && <OpenLoan account={account} loan={loan} />}
         {!closed && !lending.enabled && (
           <LoanPart title="Lending is off for this agent." text={<p>You left it out when you set the agent up, and that can’t be changed later.</p>}>

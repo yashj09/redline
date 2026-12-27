@@ -46,7 +46,7 @@ export function StartSteps({ run }: { readonly run: SetupRun }) {
             <li key={name} aria-current={now ? "step" : undefined} className={cn("flex items-center gap-2.5 border-b border-hair py-2 [&_svg]:size-4", !finished && !now && "text-muted-foreground")}>
               {finished ? <CheckIcon aria-hidden="true" className="text-gain" />
                 : now && failure ? <XIcon aria-hidden="true" className="text-brake" />
-                  : now ? <Spinner /> : <MinusIcon aria-hidden="true" className="text-faint" />}
+                  : now ? <Spinner /> : <MinusIcon aria-hidden="true" className="text-muted-foreground" />}
               <span className="flex-1">{words[name]}</span>
               <span className="text-muted-foreground">
                 {finished ? "done" : now ? (failure ? "not done" : signs && name !== "start" ? "approve it in your wallet" : "now") : "next"}
@@ -82,7 +82,6 @@ export function StartSteps({ run }: { readonly run: SetupRun }) {
           )}
           <div className="flex flex-wrap gap-2.5">
             <Button
-              variant="go"
               size="lg"
               disabled={view.busy !== null || (step === "deposit" && problem !== null)}
               onClick={async () => {
@@ -91,7 +90,7 @@ export function StartSteps({ run }: { readonly run: SetupRun }) {
             >
               Carry on from here
             </Button>
-            <Button variant="secondary" size="lg" disabled={view.busy !== null} onClick={store.forgetSetup}>
+            <Button variant="outline" size="lg" disabled={view.busy !== null} onClick={store.forgetSetup}>
               {done.includes("deploy") ? "Leave it for later" : "Change the setup"}
             </Button>
           </div>

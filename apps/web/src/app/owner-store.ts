@@ -25,7 +25,8 @@ import { AgentFeed } from "./agent-feed";
 import { mayHaveLanded, MoneyStillInside, NoLongerAgreed, plainError } from "./errors";
 import { cents, changesBetween, ledgersIn, limitsOf, NEW_DRAFT, rulesOf, toTokens, type Draft, type Rules } from "./rules";
 import { keepDraft } from "./kept";
-import { newView, type Edit, type OwnerView, type Payout, type Task } from "./owner-view";
+import { isCalm, phaseOf, type Passed } from "./drills";
+import { newView, type Edit, type Feed, type OwnerView, type Payout, type Task } from "./owner-view";
 import { newRun, nextStep, type SetupStep } from "./setup-run";
 import { cashIn, offer, whyOff, type Deal } from "./taking";
 
@@ -53,7 +54,7 @@ export class OwnerStore {
   private readonly listeners = new Set<() => void>();
   private loading: Promise<void>;
   private questions = 0;
-  private readonly feed = new AgentFeed((feed) => this.set(feed));
+  private readonly feed = new AgentFeed((feed) => this.hear(feed));
 
   constructor(private readonly askContract: AskContract = askTestnet) {
     this.loading = this.load();
@@ -83,7 +84,7 @@ export class OwnerStore {
   startDemo = () =>
     this.run("demo", async () => {
       const { mandate } = await startDemoApi();
-      this.set({ demo: mandate, payout: null, crashedOnce: false });
+      this.set({ demo: mandate, payout: null });
       await this.feed.refresh();
       this.choose(mandate);
     });
@@ -97,6 +98,7 @@ export class OwnerStore {
     const answer = await this.askContract(toTokens(amount));
     const at = this.view.state?.now ?? Math.floor(Date.now() / 1_000);
     this.set({ asked: [...this.view.asked, { id, at, amount, limit: ASKED_LIMIT, answer }] });
+    if (answer.kind === "refused") this.pass("limit");
     // A drill that started meanwhile has the page now. The answer is still in the log.
     if (this.isAsking(id)) this.set({ ask: { kind: "answered", id, amount, answer } });
   };
@@ -109,6 +111,9 @@ export class OwnerStore {
     this.set({ edit: null, failure: null, loanTx: null });
     this.feed.choose(id);
   };
+
+  /** Once the owner has read how much came back. */
+  dropPayout = (): void => this.set({ payout: null });
 
   /** Once the owner has put away the window that said it. */
   dropFailure = (): void => this.set({ failure: null });
@@ -209,10 +214,7 @@ export class OwnerStore {
 
   crash = () => {
     this.dropAsk();
-    return this.run("crash", async () => {
-      await setScenarioApi("crash");
-      this.set({ crashedOnce: true });
-    });
+    return this.run("crash", () => setScenarioApi("crash"));
   };
   rally = () => this.run("rally", () => setScenarioApi("rally"));
   livePrice = () => this.run("live-price", () => setScenarioApi(null));
@@ -238,6 +240,7 @@ export class OwnerStore {
       const amount = cents(tokenAmountToNumber(returnedToOwner));
       const fee = cents(tokenAmountToNumber(bountyPaid));
       this.set({ payout: { id, amount, by: "passer-by", fee, sold: inMarket > 0, ...(await this.closed(current)), tx } });
+      this.pass("silence");
     });
 
   explainDecision = (decisionId: string) =>
@@ -276,6 +279,21 @@ export class OwnerStore {
     const after = await this.walletBalance().catch(() => null);
     const amount = before !== null && after !== null ? cents(after - before) : offer(account, "all").amount;
     this.set({ payout: { id, amount, by: "owner", fee: 0, sold: inMarket > 0, ...(await this.closed(account)), tx } });
+  }
+
+  /** What happens to the agent takes the place of an answer that was only about a question. */
+  private hear(feed: Feed): void {
+    const place = ({ state, accounts: { current } }: Feed) => {
+      const phase = phaseOf(current, state);
+      return current && `${current.id} ${current.status} ${isCalm(phase) ? "calm" : phase}`;
+    };
+    const [before, now] = [place(this.view), place(feed)];
+    this.set({ ...feed, ...(before !== null && before !== now ? { ask: NO_ASK } : {}) });
+    if (feed.accounts.current?.status === "locked") this.pass("brake");
+  }
+
+  private pass(test: keyof Passed): void {
+    if (!this.view.passed[test]) this.set({ passed: { ...this.view.passed, [test]: true } });
   }
 
   private isAsking(id: number): boolean {

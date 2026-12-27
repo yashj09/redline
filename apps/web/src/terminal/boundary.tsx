@@ -21,7 +21,7 @@ export class Boundary extends Component<BoundaryProps, { readonly failed: boolea
         <AlertTitle>This part didn’t load.</AlertTitle>
         <AlertDescription>Check your connection, then reload the page.</AlertDescription>
         <AlertAction>
-          <Button variant="next" size="sm" onClick={() => location.reload()}>Reload</Button>
+          <Button size="sm" onClick={() => location.reload()}>Reload</Button>
         </AlertAction>
       </Alert>
     );

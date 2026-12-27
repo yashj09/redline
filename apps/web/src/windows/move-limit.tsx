@@ -10,7 +10,7 @@ import { DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle
 import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { usd } from "@/lib/money";
-import { Meter } from "@/tabs/dashboard/meter-bar";
+import { LimitMeter } from "@/tabs/dashboard/limit-meter";
 import { Failure } from "@/terminal/failure";
 import { useTerminal } from "@/terminal/terminal-context";
 import { AmountField } from "./amount-field";
@@ -57,8 +57,8 @@ export function MoveLimit({ account }: { readonly account: Account }) {
           onChange={setTyped}
         />
       </FieldGroup>
-      <div>
-        <Meter limit={limit} held={inMarket} ask={NO_ASK} />
+      <div className="pt-1.5">
+        <LimitMeter limit={limit} held={inMarket} ask={NO_ASK} />
       </div>
       {also && <p className="text-pretty text-brake">{also.note}</p>}
       <Failure tasks={["save"]} />

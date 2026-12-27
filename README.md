@@ -35,12 +35,12 @@ Optional AI drafts Limits for Owner review and signature and explains Decisions.
 
 **[Try it in the browser](https://redline-stellar.vercel.app).** It needs no install, keys or wallet.
 
-1. Press `b` or click **Break the limit**. The terminal asks the [deployed Mandate](https://stellar.expert/explorer/testnet/contract/CCUACMP65DNFHROTFPMYMYXBML4RGYV4QPXWOQEQJUM4MQ4SYBKK456Q) on testnet whether it allows a 50 USDC trade. The contract answers with error 7 (`OrderTooLarge`). This is a simulated call, so nothing is submitted. Type any other amount to try it.
+1. Press `b` or click **Test a $50 order**. The terminal asks the [deployed Mandate](https://stellar.expert/explorer/testnet/contract/CCUACMP65DNFHROTFPMYMYXBML4RGYV4QPXWOQEQJUM4MQ4SYBKK456Q) on testnet whether it allows that size. The contract answers with error 7 (`OrderTooLarge`). This is a simulated call, so nothing is submitted. **Edit test** tries any other amount.
 2. Press `c`, **Crash the market**. The Agent passes its loss brake, sells and locks itself. A fast fall can overshoot the brake.
-3. Press `x`, **Kill the agent**. Its Heartbeats stop, and anyone can then close the account. The money goes back to the Owner, less a small bounty.
-4. Open **Strategy** to start your own Agent and see what its Strategy would have done on recent real prices. **Journal** lists everything it did. **Contract** separates what is real from what is practice.
+3. Press `x`, **Silence**. The Agent stops sending Heartbeats, and after a few seconds anyone can close the account. Press `x` again to do that. The money goes back to the Owner, less a small bounty.
+4. Open **Strategy** to start your own Agent and see what its Strategy would have done on recent real prices. **Journal** lists everything it did. **Contract** shows the proof on testnet and what the contract cannot do.
 
-A first visit starts a five-step tour, and `t` brings it back. `?` lists the keys and `Ctrl+K` or `Cmd+K` opens every command, including withdrawing and moving the limit. The hosted site runs the paper Agent inside your tab, with simulated fills and a clock that runs 10 times as fast. The chart starts with real XLM/USDC prices from the Stellar DEX. An amber line marks where the practice script takes over. Reloading clears the Agent and its practice money, and keeps the setup choices you typed.
+The panel at the top always says what is going on and what to do next. A first visit starts a three-step tour, and `t` brings it back. `?` lists the keys and `Ctrl+K` or `Cmd+K` opens every command, including withdrawing and moving the limit. The hosted site runs the paper Agent inside your tab, with simulated fills and a clock that runs 10 times as fast. The chart starts with real XLM/USDC prices from the Stellar DEX. An amber line marks where the practice script takes over. Reloading clears the Agent and its practice money, and keeps the setup choices you typed.
 
 ### On your machine
 

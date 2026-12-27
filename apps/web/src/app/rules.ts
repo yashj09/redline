@@ -146,7 +146,7 @@ export function depositProblem(deposit: number | null, wallet: number | null): s
 /** The fee comes out of the account, so one as large as the deposit would leave the owner nothing. */
 export function feeProblem(fee: number, deposit: number): string | null {
   if (deposit === 0 || fee < deposit) return null;
-  return `The ${usd(fee)} thank-you fee would take everything you put in. Make it less than ${usd(deposit)}.`;
+  return `The ${usd(fee)} closing fee would take everything you put in. Make it less than ${usd(deposit)}.`;
 }
 
 export interface FinerRule {
@@ -166,7 +166,7 @@ export const FINER_RULES: readonly FinerRule[] = [
   { name: "leverage", label: "Most in the market for each $1 behind it", before: "$", min: 1, max: 50, whole: false, fixed: false },
   { name: "days", label: "Ends after", after: "days", min: 1, max: 365, whole: true, fixed: false },
   { name: "silence", label: "Silence before anyone can close it", after: "s", min: 15, max: 3_600, whole: true, fixed: true },
-  { name: "fee", label: "Thank-you fee for closing it", before: "$", min: 0, max: 1_000, whole: false, fixed: true },
+  { name: "fee", label: "Fee for closing it", before: "$", min: 0, max: 1_000, whole: false, fixed: true },
 ];
 
 export function readFinerRule(rule: FinerRule, typed: string): number | string {

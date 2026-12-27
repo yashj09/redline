@@ -12,6 +12,8 @@ interface Inks {
   readonly script: string;
   readonly mark: string;
   readonly on: string;
+  /** Behind words that stand among the candles. */
+  readonly chip: string;
 }
 
 export interface Pointer {
@@ -19,8 +21,8 @@ export interface Pointer {
   readonly y: number;
 }
 
-const FONT = '12px "JetBrains Mono", ui-monospace, Menlo, monospace';
-const FONT_STRONG = '700 12px "JetBrains Mono", ui-monospace, Menlo, monospace';
+const FONT = '11px "JetBrains Mono", ui-monospace, Menlo, monospace';
+const FONT_STRONG = '600 11px "JetBrains Mono", ui-monospace, Menlo, monospace';
 /** How much of the way to its new place the drawing moves each frame. */
 const EASE = 0.2;
 
@@ -29,7 +31,7 @@ function readInks(node: HTMLElement): Inks {
   const ink = (name: string) => style.getPropertyValue(`--${name}`).trim();
   return {
     hair: ink("hair"), text: ink("muted-foreground"), strong: ink("foreground"), up: ink("gain"), down: ink("fall"),
-    script: ink("brake"), mark: ink("title"), on: ink("background"),
+    script: ink("brake"), mark: ink("held"), on: ink("background"), chip: ink("popover"),
   };
 }
 
@@ -210,7 +212,12 @@ export class ChartPainter {
       pen.lineTo(x(index) - 6, base);
       pen.lineTo(x(index) + 6, base);
       pen.fill();
-      if (label) words(label, Math.min(right - 28, Math.max(28, x(index))), base + (buy ? 11 : -10), inks.strong, "center");
+      if (label) {
+        const [at, row] = [Math.min(right - 28, Math.max(28, x(index))), base + (buy ? 11 : -10)];
+        pen.fillStyle = inks.chip;
+        pen.fillRect(at - 26, row - 8, 52, 16);
+        words(label, at, row, inks.strong, "center");
+      }
     }
 
     for (const { index, at } of times) {

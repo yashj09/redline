@@ -39,7 +39,7 @@ describe("the agent's numbers", () => {
     expect(flat).toMatchObject({ word: "WAIT", headline: "spread 0 bps" });
 
     const rising = decide("trend", [0.116, 0.116, 0.1165, 0.117], {}, "long");
-    expect(thoughtOf(rising, "trend", "long")).toMatchObject({ word: "HOLD", why: "long, still rising" });
+    expect(thoughtOf(rising, "trend", "long")).toMatchObject({ word: "HOLD", why: "The price is still rising." });
     expect(thoughtOf(rising, "trend", "long").numbers[2]!.note).toBe("sells at \u22126 bps");
     expect(thoughtOf(decide("trend", [0.116, 0.116, 0.1165, 0.117]), "trend", null).word).toBe("BUY");
   });
@@ -74,7 +74,7 @@ describe("the agent's numbers", () => {
       { name: "gap", value: "+26 bps", note: "trades past 40 bps" },
     ]);
     expect(word).toBe("WAIT");
-    expect(thoughtOf(decide("basis", [0.1153]), "basis", null).why).toBe("no SDEX price to compare with");
+    expect(thoughtOf(decide("basis", [0.1153]), "basis", null).why).toBe("It has no SDEX price to compare with.");
   });
 
   it("never makes a number up when there is none", () => {

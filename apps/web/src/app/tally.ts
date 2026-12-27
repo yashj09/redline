@@ -24,8 +24,9 @@ export function count(tally: Tally, decision: DecisionView): Tally {
   const { side } = fill;
   const [amount, price] = [tokenAmountToNumber(fill.notional), price18ToNumber(fill.price)];
   const { [side]: held, ...others } = tally.held;
-  if (intentKind === "open") return { ...tally, held: { ...others, [side]: buyMore(held, amount, price) } };
-  if (!held) return tally;
+  const orders = tally.orders + 1;
+  if (intentKind === "open") return { ...tally, orders, held: { ...others, [side]: buyMore(held, amount, price) } };
+  if (!held) return { ...tally, orders };
   const made = madeOn(side, held, price);
-  return { ...tally, held: others, trades: tally.trades + 1, won: tally.won + (made >= LEAST_WIN ? 1 : 0), made: tally.made + made };
+  return { ...tally, orders, held: others, trades: tally.trades + 1, won: tally.won + (made >= LEAST_WIN ? 1 : 0), made: tally.made + made };
 }

@@ -16,45 +16,72 @@
 :root {
   color-scheme: dark;
 
-  --background: #060a11;
-  --foreground: #d7e0ec;
-  --card: #0a1019;
+  /* Three surfaces: the page, a panel, and what has the focus. */
+  --background: #070c13;
+  --card: #0c131d;
+  --popover: #111e2c;
+  --muted: #142230;
+  --secondary: #142230;
+  --accent: #1a2b3c;
+  --border: #233141;
+  --input: #38485d;
+  --radius: 0.1875rem;
+
+  /* Three inks: what to read, what explains it, and what only labels it. */
+  --foreground: #eaf1f9;
+  --soft: #b7c6d7;
+  --muted-foreground: #8fa3ba;
   --card-foreground: var(--foreground);
-  --popover: #0c131e;
   --popover-foreground: var(--foreground);
-  --muted: #101825;
-  --muted-foreground: #8494a8;
-  --secondary: #101825;
   --secondary-foreground: var(--foreground);
-  --accent: #162132;
   --accent-foreground: var(--foreground);
-  --border: #223044;
-  --input: #223044;
-  --ring: #58a6ff;
-  --radius: 0rem;
 
-  /* Lines inside a panel, and the quietest words that are still easy to read. */
-  --hair: #162132;
-  --faint: #75859b;
-  /* An empty part of a meter. */
-  --trough: #141f2e;
+  /* Lines inside a panel, and around the one that has the focus. */
+  --hair: #1b2838;
+  --edge: #30445a;
+  /* A meter: money in it, room left, and the ground past its mark. */
+  --held: #6dbaef;
+  --trough: #293d50;
+  --beyond: #172432;
 
-  /* The limit and a refusal. Only the name in the header is red too. */
-  --line: #ff4d42;
-  --line-foreground: #140302;
+  /* The limit and a refusal, and the bar beside the name. */
+  --line: #ff726a;
   /* The agent's own brake, scripted prices, practice money, and anything that needs care. */
-  --brake: #e3a13c;
+  --brake: #f1b450;
   --brake-foreground: #150d02;
   /* Money made, and a rising price. A falling price is grey-blue. */
-  --gain: #43c17a;
-  --gain-foreground: #04130b;
-  --fall: #6f8299;
-  /* Panel titles, and money in the market. */
-  --title: #5cc8dc;
+  --gain: #55dba1;
+  --fall: #748ca6;
 
-  --primary: #58a6ff;
-  --primary-foreground: #04101f;
+  /* What to press. */
+  --primary: #81bbff;
+  --primary-foreground: #061422;
+  --ring: #81bbff;
   --destructive: var(--brake);
+
+  /* The one big line of a screen, the title of a tab, and the numbers that count. */
+  --verdict: 2rem;
+  --verdict-line: 2.5rem;
+  --heading: 1.625rem;
+  --heading-line: 2rem;
+  --figure: 1.375rem;
+  --figure-line: 1.75rem;
+}
+@media (max-width: 1023px) {
+  :root {
+    --verdict: 1.5rem;
+    --verdict-line: 1.875rem;
+    --heading: 1.375rem;
+    --heading-line: 1.75rem;
+    --figure: 1.1875rem;
+    --figure-line: 1.5rem;
+  }
+}
+@media (max-width: 370px) {
+  :root {
+    --verdict: 1.3125rem;
+    --verdict-line: 1.625rem;
+  }
 }
 
 @theme inline {
@@ -81,17 +108,17 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
 
+  --color-soft: var(--soft);
   --color-hair: var(--hair);
-  --color-faint: var(--faint);
+  --color-edge: var(--edge);
+  --color-held: var(--held);
   --color-trough: var(--trough);
+  --color-beyond: var(--beyond);
   --color-line: var(--line);
-  --color-line-foreground: var(--line-foreground);
   --color-brake: var(--brake);
   --color-brake-foreground: var(--brake-foreground);
   --color-gain: var(--gain);
-  --color-gain-foreground: var(--gain-foreground);
   --color-fall: var(--fall);
-  --color-title: var(--title);
 
   --radius-sm: var(--radius);
   --radius-md: var(--radius);
@@ -101,22 +128,37 @@
 }
 
 @theme {
-  /* The terminal reads at 13 pixels. Nothing is smaller than 12. */
+  /* The terminal reads at 13 pixels. Nothing is smaller than 12, but for the words along an axis. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
   --text-xs: 0.75rem;
-  --text-xs--line-height: 1.5;
+  --text-xs--line-height: 1.125rem;
   --text-sm: 0.8125rem;
-  --text-sm--line-height: 1.55;
-  --text-base: 0.9375rem;
-  --text-base--line-height: 1.5;
-  --text-lg: 1.0625rem;
-  --text-lg--line-height: 1.4;
-  --text-xl: 1.1875rem;
-  --text-xl--line-height: 1.35;
-  --text-figure: 2.125rem;
-  --text-figure--line-height: 1.1;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 0.9375rem;
+  --text-lg--line-height: 1.375rem;
+  --text-lg--letter-spacing: -0.025em;
+  --text-lg--font-weight: 650;
+  /* `cn` takes these three sizes for colours outside a build, and keeps only the last. Put the colour on a child. */
+  --text-figure: var(--figure);
+  --text-figure--line-height: var(--figure-line);
   --text-figure--letter-spacing: -0.04em;
-  --text-figure--font-weight: 800;
+  --text-figure--font-weight: 650;
+  --text-heading: var(--heading);
+  --text-heading--line-height: var(--heading-line);
+  --text-heading--letter-spacing: -0.045em;
+  --text-heading--font-weight: 700;
+  --text-verdict: var(--verdict);
+  --text-verdict--line-height: var(--verdict-line);
+  --text-verdict--letter-spacing: -0.045em;
+  --text-verdict--font-weight: 750;
 }
+
+/* A screen that is wide enough but short keeps every number, and gives up the room around them. */
+@custom-variant short (@media (min-width: 1024px) and (max-height: 860px));
+@custom-variant shorter (@media (min-width: 1024px) and (max-height: 700px));
 
 @layer base {
   * {
@@ -131,7 +173,7 @@
     height: 100%;
   }
   body {
-    @apply bg-background font-sans text-sm text-foreground antialiased;
+    @apply bg-background font-sans text-sm text-foreground;
     font-variant-numeric: tabular-nums;
     font-feature-settings: "liga" 0, "calt" 0;
     overflow-x: clip;
@@ -155,9 +197,15 @@
   }
 }
 
-/* What the contract did not let in. */
-@utility hatch {
-  background: repeating-linear-gradient(135deg, var(--line) 0 2px, transparent 2px 6px);
+/* Past the mark of a meter: empty ground, what the contract refused, and a loss past the brake. */
+@utility hatch-beyond {
+  background: repeating-linear-gradient(125deg, color-mix(in srgb, var(--muted-foreground) 16%, transparent) 0 2px, transparent 2px 6px) var(--beyond);
+}
+@utility hatch-line {
+  background: repeating-linear-gradient(125deg, color-mix(in srgb, var(--line) 72%, transparent) 0 2px, color-mix(in srgb, var(--line) 24%, var(--popover)) 2px 6px);
+}
+@utility hatch-brake {
+  background: repeating-linear-gradient(125deg, var(--brake) 0 2px, color-mix(in srgb, var(--brake) 30%, var(--popover)) 2px 6px);
 }
 
 /* A block of the meter that shows up on its turn. */
@@ -177,14 +225,11 @@
 .terminal {
   display: flex;
   flex-direction: column;
-  gap: 10px;
   height: 100dvh;
   min-width: 0;
-  min-height: 640px;
+  min-height: 600px;
 }
-
-/* ---- Dashboard ---- */
-/* It fills the screen, or is as tall as its rows need when that is more. */
+/* The Dashboard fills the screen, or is as tall as its rows need when that is more. */
 .terminal:has(.dashboard) {
   height: auto;
   min-height: 100dvh;
@@ -193,73 +238,43 @@
   display: grid;
   flex: 1 0 auto;
 }
+
+/* The status first and widest. Below it the price with what happened, and the account beside them. */
 .dashboard {
   display: grid;
-  gap: 10px;
+  gap: 16px;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) clamp(410px, 32.5vw, 520px);
+  grid-template-columns: minmax(0, 1.92fr) minmax(390px, 1fr);
+  grid-template-rows: auto minmax(200px, 1fr) auto;
+  grid-template-areas: "status status" "chart account" "activity account";
 }
-.dashboard-prices,
-.dashboard-rules,
-.dashboard-below {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-  min-height: 0;
+.dashboard [data-area="status"] { grid-area: status; }
+.dashboard [data-area="chart"] { grid-area: chart; }
+.dashboard [data-area="activity"] { grid-area: activity; }
+.dashboard [data-area="account"] { grid-area: account; }
+@media (max-width: 1300px) {
+  .dashboard { grid-template-columns: minmax(0, 1.9fr) minmax(356px, 1fr); }
 }
-.dashboard-prices { grid-template-rows: minmax(190px, 1fr) 236px; }
-.dashboard-below { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
-/* The limit and the risks are as tall as what is in them. The agent gets the rest, and always enough for its numbers. */
-.dashboard-rules { grid-template-rows: auto auto minmax(150px, 1fr); }
-.dashboard [data-area="agent"] { contain: size; }
-.dashboard [data-area="limit"],
-.dashboard [data-area="risk"] { min-height: auto; overflow: visible; }
-
-/* A short screen keeps every number, and gives up the room around them. */
-@media (max-height: 800px) and (min-width: 768px) {
-  .dashboard-prices { grid-template-rows: minmax(190px, 1fr) 176px; }
-  .dashboard header { padding-block: 5px; }
-  .dashboard [data-slot="panel-body"] { padding-block: 6px; }
-  .dashboard [data-area="limit"] .text-figure { font-size: 1.5rem; }
-  .dashboard [data-area="limit"] [data-slot="input-group"] { height: 2rem; }
-  .dashboard [data-slot="meter"] { height: 22px; margin-block: 8px 2px; }
-  .dashboard [data-slot="answer"] { height: 60px; margin-top: 5px; }
-  .dashboard [data-area="risk"] td { padding-block: 0; }
-  .dashboard [data-area="risk"] [data-slot="table"] { margin-block: 4px; }
-  .dashboard [data-area="position"] td { padding-block: 1px; }
-  .dashboard [data-spare] { display: none; }
+@media (max-height: 860px) {
+  .dashboard { gap: 12px; grid-template-rows: auto minmax(150px, 1fr) auto; }
 }
 
-@media (max-width: 1199px) and (min-width: 768px) {
-  .dashboard { grid-template-columns: minmax(0, 1fr) 372px; }
-  .dashboard-below { grid-template-columns: minmax(min(290px, 55%), 1fr) minmax(0, 1fr); }
-}
-
-/* A phone reads from the top: the limit, the drills, the price, the agent, its trade, its log. */
-@media (max-width: 767px) {
+/* A phone reads from the top: the status, the account, the price. */
+@media (max-width: 1023px) {
   .terminal {
     height: auto;
     min-height: 100dvh;
     padding-bottom: calc(58px + env(safe-area-inset-bottom));
   }
   .dashboard {
-    display: flex;
-    flex-direction: column;
+    width: 100%;
+    max-width: 680px;
+    margin-inline: auto;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(200px, 1fr);
+    grid-template-areas: "status" "account" "chart";
   }
-  .dashboard-prices,
-  .dashboard-rules,
-  .dashboard-below { display: contents; }
-  .dashboard [data-slot="answer"] { height: 84px; }
-  .dashboard [data-area="drills"] { order: 1; }
-  .dashboard [data-area="chart"] { order: 2; }
-  .dashboard [data-area="agent"] { order: 3; contain: none; }
-  .dashboard [data-area="position"] { order: 4; }
-  .dashboard [data-area="risk"] { order: 5; }
-  .dashboard [data-area="log"] { order: 6; }
-}
-
-@media (max-width: 389px) {
-  .dashboard .text-figure { font-size: 1.625rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

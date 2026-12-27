@@ -17,18 +17,18 @@ export interface FieldWords {
 const HIGHEST_LIMIT = 1_000_000;
 
 export const LIMIT_FIELDS: readonly FieldWords[] = [
-  { name: "limit", label: "Most in the market", before: "$", note: () => "Over this, the contract refuses." },
+  { name: "limit", label: "Maximum in market", before: "$", note: () => "The contract refuses orders above this." },
   {
-    name: "leverage", label: "Leverage", after: "x",
-    note: (rules) => `${shortUsd(behindEach(rules))} behind each ${shortUsd(tradeSize(rules.limit))} trade.`,
+    name: "leverage", label: "Leverage at entry", after: "\u00d7",
+    note: (rules) => `${shortUsd(behindEach(rules))} behind each ${shortUsd(tradeSize(rules.limit))} trade, checked as it opens.`,
   },
-  { name: "silence", label: "Silence allowed", after: "s", note: () => "Then anyone can close it for you.", fixed: true },
-  { name: "fee", label: "Thank-you fee", before: "$", note: () => "Paid to whoever closes it.", fixed: true },
-  { name: "days", label: "Ends after", after: "days", note: () => "You can renew it." },
+  { name: "silence", label: "Silence allowed", after: "s", note: () => "Then anyone can close the account.", fixed: true },
+  { name: "fee", label: "Closing fee", before: "$", note: () => "Paid to the person who closes it.", fixed: true },
+  { name: "days", label: "Duration", after: "days", note: () => "You can renew it." },
 ];
 
 export const BRAKE_FIELD: FieldWords = {
-  name: "brake", label: "Brake at a loss of", before: "$", note: () => "It sells and locks itself. Only you restart it.",
+  name: "brake", label: "Stop after losing", before: "$", note: () => "The agent sells and locks. Losses can overshoot.",
 };
 
 /** What someone typed as the most in the market, or why it cannot be. */

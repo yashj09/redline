@@ -78,7 +78,7 @@ const OWNER_WORDS: readonly (readonly [RegExp, (label: string) => Words])[] = [
   [/^owner set_limits/, () => ({ title: "You changed the rules.", detail: "They count from the next trade." })],
   [/^owner kill/, () => ({ title: "You ended it.", detail: "It can\u2019t open anything new." })],
   [/^owner unwind/, () => ({ title: "You took everything out.", detail: "The account is closed." })],
-  [/^unwind \(stranger\)/, () => ({ title: "A passer-by closed it.", detail: "The money went back to you, less the thank-you fee." })],
+  [/^unwind \(stranger\)/, () => ({ title: "A passer-by closed it.", detail: "The money went back to you, less the closing fee." })],
   [/^open_loan/, () => ({ title: "You opened a loan.", detail: "It is held by this account." })],
   [/^close_loan/, () => ({ title: "You repaid the loan.", detail: "The XLM behind it went to your wallet." })],
   [/^recall_idle \(/, () => ({ title: "You called back the money it had lent out.", detail: "It is ready to use again." })],

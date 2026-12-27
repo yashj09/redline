@@ -182,7 +182,7 @@ export class AgentFeed {
     const quiet = decision.intentKind === "hold" && row?.mode === "Normal" && decision.at - before.thoughtAt >= every;
     if (quiet) {
       const { word, headline } = thoughtOf(decision, row.strategyKind, row.position?.side ?? null);
-      lines.push({ id: decision.id, at: decision.at, tag: "AGENT", text: headline ? `${word.toLowerCase()}, ${headline}` : word.toLowerCase() });
+      lines.push({ id: decision.id, at: decision.at, tag: "AGENT", thought: true, text: headline ? `${word.toLowerCase()}, ${headline}` : word.toLowerCase() });
     }
     this.watched.set(id, {
       ...before,

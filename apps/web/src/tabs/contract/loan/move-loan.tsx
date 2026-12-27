@@ -10,11 +10,10 @@ import {
   type LendingView,
   type RefinancePlanView,
 } from "@/lib/wire";
-import { usd } from "@/lib/money";
+import { usd, xlm } from "@/lib/money";
 import type { Account } from "@/app/account";
 import { useOwner } from "@/app/context";
 import { LoanPart } from "./loan-part";
-import { xlm } from "@/app/loan-words";
 import { usePlan } from "@/app/use-plan";
 
 const rate = (percent: number): string => `${percent.toFixed(2)}%`;

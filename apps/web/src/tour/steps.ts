@@ -1,78 +1,48 @@
 import type { Config, DriveStep, Popover } from "driver.js";
-import { ASKED_LIMIT, askWords, TOO_MUCH, type Ask } from "@/app/ask";
-import { shortUsd, usd } from "@/lib/money";
+import { TOO_MUCH, type Ask } from "@/app/ask";
+import { shortUsd } from "@/lib/money";
 
 export const ASK_STEP = 0;
 const ANSWER_STEP = 1;
 
-interface Situation {
-  readonly limit: number;
-  readonly live: boolean;
-}
-
 const at = (area: string): string => `[data-area="${area}"]`;
-/** The drills are beside the headline on a screen, and under the limit on a phone. */
-const drills = (): Element =>
-  [...document.querySelectorAll('[aria-label="Try to break it"]')].find((group) => group.getClientRects().length > 0) ?? document.body;
 
-/** Five steps. The first asks the real contract, so that the second can show its answer. */
-export function tourSteps({ limit, live }: Situation): DriveStep[] {
-  return [
-    {
-      element: at("limit"),
-      popover: {
-        title: "Your agent has a limit.",
-        description: `It may have ${shortUsd(limit)} in the market, and no more. Ask a real contract on Stellar testnet${limit === ASKED_LIMIT ? "" : ` with a ${shortUsd(ASKED_LIMIT)} limit`} for ${shortUsd(TOO_MUCH)}, and see what it says.`,
-        nextBtnText: `Ask for ${shortUsd(TOO_MUCH)}`,
-        side: "left",
-        align: "center",
-      },
+/** Three steps. The first asks the real contract, so that the second can show its answer. */
+export const tourSteps = (): DriveStep[] => [
+  {
+    element: at("status"),
+    popover: {
+      title: "Look here first.",
+      description: "It says what is going on, and the blue button is always what to do next. Send one order that is too big, and watch the red line.",
+      nextBtnText: `Test a ${shortUsd(TOO_MUCH)} order`,
+      side: "bottom",
+      align: "start",
     },
-    { element: at("limit"), popover: { side: "left", align: "center" } },
-    {
-      element: at("agent"),
-      popover: {
-        title: "It trades on its own.",
-        description: "It reads the price every 5 seconds and compares these numbers. Then it buys, sells or waits. Fixed rules decide every trade.",
-        side: "left",
-        align: "end",
-      },
+  },
+  { element: at("status"), popover: { side: "bottom", align: "start" } },
+  {
+    element: at("account"),
+    popover: {
+      title: "Your money is here.",
+      description: "What it holds, what it made, and why the agent trades. The Strategy tab starts an agent with a limit of your own.",
+      side: "left",
+      align: "center",
     },
-    {
-      element: at("risk"),
-      popover: {
-        title: "Two things stop it.",
-        description: "What says CONTRACT, the agent can’t get around. The loss brake is the agent’s own, and a fast market can overshoot it.",
-        side: "left",
-        align: "center",
-      },
-    },
-    {
-      element: drills,
-      popover: {
-        title: "Now try to hurt it.",
-        description: live
-          ? "Crash the market or kill the agent, and follow the money. These are real testnet trades. Strategy sets up another agent with your own limit."
-          : "Crash the market or kill the agent, and follow the money. When you are ready, Strategy starts an agent with your own limit.",
-        side: "bottom",
-        align: "end",
-      },
-    },
-  ];
-}
+  },
+];
+
+const TESTS = "Two safety tests are left. Brake crashes the market, and Silence cuts the agent off. Follow the money through both.";
 
 /** What the contract has just answered. Without an answer there is no verdict. */
-export function answerPopover(ask: Extract<Ask, { kind: "answered" }>): Pick<Popover, "title" | "description"> {
-  const { tone, lines } = askWords(ask);
-  if (tone === "refused") {
-    return {
-      title: "The contract said no.",
-      description: `${lines.join(" ")} The agent gets the same answer, however sure it is of a trade.`,
-    };
+export function answerPopover({ answer }: Extract<Ask, { kind: "answered" }>): Pick<Popover, "title" | "description"> {
+  switch (answer.kind) {
+    case "refused":
+      return { title: "A real contract said no.", description: `That answer came from Stellar testnet, not from this page. ${TESTS}` };
+    case "within-limits":
+      return { title: "A real contract said yes.", description: `That was inside the limit. One cent past it, the answer is no. ${TESTS}` };
+    case "unavailable":
+      return { title: "No answer this time.", description: `${answer.reason}. The link in the panel shows a ${shortUsd(TOO_MUCH)} order it refused earlier. ${TESTS}` };
   }
-  return tone === "fine"
-    ? { title: "The contract said yes.", description: `${usd(ask.amount)} is inside the limit. One cent past it, the answer is no.` }
-    : { title: "No answer this time.", description: `${lines[0]} The panel links to a ${shortUsd(TOO_MUCH)} trade that the contract refused earlier.` };
 }
 
 export function withAnswer(steps: Config["steps"], ask: Extract<Ask, { kind: "answered" }>): void {

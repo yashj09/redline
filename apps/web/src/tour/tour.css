@@ -6,8 +6,8 @@
     width: min(21rem, calc(100vw - 24px));
     max-width: none;
     padding: 14px;
-    border: 1px solid var(--title);
-    border-radius: 0;
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
     background: var(--popover);
     color: var(--popover-foreground);
     box-shadow: 0 12px 40px rgb(0 0 0 / 60%);
@@ -15,16 +15,16 @@
   .driver-popover-title {
     padding-right: 32px;
     font-size: 0.9375rem;
-    font-weight: 700;
-    letter-spacing: -0.01em;
+    font-weight: 650;
+    letter-spacing: -0.025em;
   }
   .driver-popover-description {
-    color: var(--muted-foreground);
+    color: var(--soft);
     font-size: 0.8125rem;
     line-height: 1.6;
   }
   .driver-popover-progress-text {
-    color: var(--faint);
+    color: var(--muted-foreground);
     font-size: 0.75rem;
   }
   .driver-popover-close-btn {
@@ -36,15 +36,15 @@
     border-color: transparent;
   }
   .driver-popover-arrow-side-left {
-    border-left-color: var(--title);
+    border-left-color: var(--edge);
   }
   .driver-popover-arrow-side-right {
-    border-right-color: var(--title);
+    border-right-color: var(--edge);
   }
   .driver-popover-arrow-side-top {
-    border-top-color: var(--title);
+    border-top-color: var(--edge);
   }
   .driver-popover-arrow-side-bottom {
-    border-bottom-color: var(--title);
+    border-bottom-color: var(--edge);
   }
 }

@@ -67,11 +67,11 @@ it("says how much the wallet has when a deposit is too big", () => {
   expect(depositProblem(60, null)).toBeNull();
 });
 
-it("keeps the thank-you fee below what goes in, so closing the account always leaves the owner something", () => {
+it("keeps the closing fee below what goes in, so closing the account always leaves the owner something", () => {
   expect(feeProblem(0.1, 20)).toBeNull();
   expect(feeProblem(19.99, 20)).toBeNull();
-  expect(feeProblem(20, 20)).toBe("The $20.00 thank-you fee would take everything you put in. Make it less than $20.00.");
-  expect(feeProblem(1_500, 20)).toMatch(/^The \$1,500\.00 thank-you fee/);
+  expect(feeProblem(20, 20)).toBe("The $20.00 closing fee would take everything you put in. Make it less than $20.00.");
+  expect(feeProblem(1_500, 20)).toMatch(/^The \$1,500\.00 closing fee/);
   expect(feeProblem(0.1, 0)).toBeNull();
 });
 

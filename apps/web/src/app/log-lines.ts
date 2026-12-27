@@ -7,6 +7,11 @@ import { ownerWords } from "./history-words";
 
 export type Tag = "AGENT" | "TRADE" | "CHAIN" | "BRAKE" | "BEAT" | "PRICE" | "YOU" | "OTHER";
 
+/** The same, in words for a list. */
+export const TAG_NAMES: Readonly<Record<Tag, string>> = {
+  AGENT: "Agent", TRADE: "Trade", CHAIN: "Contract", BRAKE: "Brake", BEAT: "Check-in", PRICE: "Price", YOU: "You", OTHER: "Closure",
+};
+
 export interface LogLine {
   readonly id: string;
   /** Agent seconds. */
@@ -16,6 +21,8 @@ export interface LogLine {
   /** How often it has happened in a row, when more than once. */
   readonly times?: number;
   readonly refused?: boolean;
+  /** Only what it was thinking. Nothing happened. */
+  readonly thought?: true;
 }
 
 const MOST_LINES = 240;
@@ -61,7 +68,7 @@ export function decisionLines(decision: DecisionView, situation: Situation): rea
     const error = errorIn(outcomeError ?? verdictDetail);
     const amount = asked === undefined ? "a trade" : usd(tokenAmountToNumber(asked));
     return error
-      ? [{ id, at, tag: "CHAIN", refused: true, text: `${contract(situation.live)} REFUSED ${amount}: ${error}` }]
+      ? [{ id, at, tag: "CHAIN", refused: true, text: `${contract(situation.live)} refused ${amount}: ${error}` }]
       : [{ id, at, tag: "AGENT", text: `did not send ${amount}, its own check said no` }];
   }
   switch (intentKind) {
@@ -98,7 +105,7 @@ export function askLine({ id, at, amount, limit, answer }: Answered): LogLine {
   const base = { id: `ask-${id}`, at, tag: "CHAIN" } as const;
   switch (answer.kind) {
     case "refused":
-      return { ...base, refused: true, text: `REFUSED ${usd(amount)} on testnet: #7 OrderTooLarge` };
+      return { ...base, refused: true, text: `testnet contract refused ${usd(amount)}: #7 OrderTooLarge` };
     case "within-limits":
       return { ...base, text: `testnet contract: ${usd(amount)} inside ${shortUsd(limit)}` };
     case "unavailable":

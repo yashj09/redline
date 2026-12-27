@@ -6,12 +6,11 @@ const kbdVariants = cva(
   {
     variants: {
       variant: {
-        default:
-          "h-5 min-w-5 bg-muted px-1 text-xs font-medium text-muted-foreground in-data-[slot=tooltip-content]:bg-background/20 in-data-[slot=tooltip-content]:text-background dark:in-data-[slot=tooltip-content]:bg-background/10",
-        /** The letter alone, as a terminal writes its keys. */
-        letter: "font-bold text-brake",
-        /** The letter on a button that has a colour of its own. */
-        "on-fill": "",
+        default: "h-5 min-w-5 border border-input px-1 text-xs font-medium text-muted-foreground",
+        /** On a button that is filled. */
+        "on-fill": "h-5 min-w-5 border border-primary-foreground/45 px-1 text-xs font-medium",
+        /** The letter alone, where a frame would be one too many. */
+        letter: "text-xs font-medium text-muted-foreground",
       },
     },
     defaultVariants: {

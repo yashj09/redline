@@ -200,7 +200,7 @@ function Split({ cash, yours, all, loan }: { readonly cash: number; readonly you
   return (
     <div>
       <div aria-hidden="true" className="flex h-7.5 gap-0.5">
-        <span className="bg-title" style={{ width: `${(1 - share) * 100}%` }} />
+        <span className="bg-held" style={{ width: `${(1 - share) * 100}%` }} />
         <span className="flex-1 bg-gain" />
       </div>
       <div className="mt-1 flex justify-between gap-4 text-xs text-muted-foreground">
@@ -222,7 +222,7 @@ function Taken({ payout: { amount, sold, left, closed, loan, tx } }: { readonly 
         <DialogTitle>Back to you</DialogTitle>
         <DialogDescription>It is in your wallet, {wallet}.</DialogDescription>
       </DialogHeader>
-      <p className="text-figure text-gain">{usd(amount)}</p>
+      <p className="text-verdict text-gain">{usd(amount)}</p>
       <p className="text-pretty">
         {sold && "It sold the open trade first. "}
         {closed ? "The account is closed and the agent has stopped. " : `${usd(left)} stays with the agent, under the same limit.`}

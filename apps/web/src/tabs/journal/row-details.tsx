@@ -11,10 +11,16 @@ import { ExplorerLink, TxLink } from "@/terminal/links";
 
 const STEPS: Readonly<Record<string, string>> = { open: "Going in", reduce: "Coming out" };
 
+const SAYS: Readonly<Record<string, { readonly live: string; readonly practice: string }>> = {
+  Price: { live: "Trades on a scripted price are real testnet trades.", practice: "A script moves the practice price, so you can see what the agent does." },
+  "Check-in": { live: "Without these, the contract lets anyone close the account.", practice: "Without these, anyone could close the account. In practice, nothing is sent to Stellar for them." },
+};
+
 /** Behind one line: who checked it, the numbers, and the transaction. */
 export function RowDetails({ row, txs }: { readonly row: JournalRow; readonly txs: readonly TxRecord[] }) {
   const { entry, answered, since, at } = row;
-  const speed = useOwner().view.state?.clockSpeed ?? 1;
+  const { view, live } = useOwner();
+  const speed = view.state?.clockSpeed ?? 1;
   if (answered) {
     const { answer } = answered;
     return (
@@ -32,7 +38,7 @@ export function RowDetails({ row, txs }: { readonly row: JournalRow; readonly tx
       </Facts>
     );
   }
-  if (!entry) return null;
+  if (!entry) return <p className="text-soft">{SAYS[row.tag]?.[live ? "live" : "practice"] ?? "Nothing more to say about this one."}</p>;
   const { decisions, tx, kind } = entry;
   const repeated = kind === "refused" || kind === "held-back";
   const shown = repeated ? decisions.slice(-1) : decisions;
@@ -53,7 +59,7 @@ const Facts = ({ children }: { readonly children: React.ReactNode }) => (
 function Fact({ name, children }: { readonly name: string; readonly children: React.ReactNode }) {
   return (
     <>
-      <dt className="text-faint">{name}</dt>
+      <dt className="text-muted-foreground">{name}</dt>
       <dd className="[overflow-wrap:anywhere] whitespace-normal max-md:mb-1">{children}</dd>
     </>
   );

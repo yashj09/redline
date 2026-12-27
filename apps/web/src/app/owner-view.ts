@@ -2,6 +2,7 @@ import type { ConsoleMeta, ConsoleState, ContractId, DecisionView, StrategyOptio
 import type { Candle } from "../market/candles";
 import type { Accounts } from "./account";
 import { EMPTY_LOG, type AgentLog } from "./log";
+import { NONE_PASSED, type Passed } from "./drills";
 import { NO_ASK, type Answered, type Ask } from "./ask";
 import { lastDraft } from "./kept";
 import type { LogLine } from "./log-lines";
@@ -101,8 +102,7 @@ export interface OwnerView extends Feed {
   readonly ask: Ask;
   /** Every question it was asked, oldest first. */
   readonly asked: readonly Answered[];
-  /** The visitor has watched an agent lock itself. */
-  readonly crashedOnce: boolean;
+  readonly passed: Passed;
 }
 
 /** What there is to show before the store has loaded. */
@@ -120,5 +120,5 @@ export const newView = (): OwnerView => ({
   demo: null,
   ask: NO_ASK,
   asked: [],
-  crashedOnce: false,
+  passed: NONE_PASSED,
 });

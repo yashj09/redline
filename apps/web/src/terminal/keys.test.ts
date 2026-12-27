@@ -8,12 +8,12 @@ describe("the keys", () => {
   it.each([
     ["d", { kind: "tab", tab: "dashboard" }], ["s", { kind: "tab", tab: "strategy" }],
     ["j", { kind: "tab", tab: "journal" }], ["o", { kind: "tab", tab: "contract" }],
-    ["b", { kind: "drill", place: 0 }], ["c", { kind: "drill", place: 1 }], ["x", { kind: "drill", place: 2 }],
+    ["b", { kind: "press", key: "b" }], ["c", { kind: "press", key: "c" }], ["x", { kind: "press", key: "x" }], ["i", { kind: "window", window: "details" }],
     ["w", { kind: "window", window: "withdraw" }], ["l", { kind: "window", window: "limit" }], ["?", { kind: "window", window: "keys" }], ["t", { kind: "tour" }],
   ])("%s", (key, command) => expect(commandFor(press(key), FREE)).toEqual(command));
 
   it("work with caps lock on", () => {
-    expect(commandFor(press("B"), FREE)).toEqual({ kind: "drill", place: 0 });
+    expect(commandFor(press("B"), FREE)).toEqual({ kind: "press", key: "b" });
   });
 
   it.each([

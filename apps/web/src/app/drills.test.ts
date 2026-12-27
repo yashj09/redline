@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startPractice, type Practice } from "../../../agent/src/practice.test-utils.js";
 import type { ContractAnswer } from "../lib/contract-check";
-import { accountsOf } from "./account";
-import { closableIn, drillsFor, headlineFor, keyDrill, phaseOf, type DrillState } from "./drills";
+import { closableIn, drillsFor, NONE_PASSED, phaseOf, type DrillState } from "./drills";
 import { OwnerStore } from "./owner-store";
 import { rulesOf } from "./rules";
 import { connect } from "./store.test-utils";
@@ -38,11 +37,10 @@ async function until(wanted: ReturnType<typeof phase>, seconds = 60): Promise<vo
   for (let i = 0; i < seconds && phase() !== wanted; i += 1) await practice.pass(1);
   expect(phase()).toBe(wanted);
 }
-const drills = (over: Partial<DrillState> = {}) =>
-  drillsFor({ phase: phase(), busy: view().busy !== null, nobody: false, live: false, owes: false, theirs: false, asking: false, traded: true, refusedOnce: false, crashedOnce: false, closableIn: 0, ...over });
-const actions = () => drills().drills.map(({ action }) => action);
+const tests = () => drillsFor({ phase: phase(), busy: view().busy !== null, nobody: false, asking: false, traded: true, passed: view().passed });
+const runnable = () => tests().drills.map(({ why }) => why === null);
 
-describe("the drills, on a real agent", () => {
+describe("the safety tests, on a real agent", () => {
   it("has an agent at work without being asked, and starts only one", async () => {
     await until("trading");
     expect(current()).toMatchObject({ inMarket: 10, limit: 20 });
@@ -51,31 +49,28 @@ describe("the drills, on a real agent", () => {
     expect(practice.engine.getState().strategies).toHaveLength(1);
   });
 
-  it("crashes, brakes itself and locks, then trades again when it is restarted", async () => {
+  it("passes each one only once it has held, and then offers the next", async () => {
     await until("trading");
-    expect(actions()).toEqual(["break", "crash", "kill"]);
+    expect([runnable(), tests().next]).toEqual([[true, true, true], 0]);
+    void store.ask(50);
+    expect(view().passed.limit).toBe(false);
+    answers[0]!.reply(REFUSED);
+    await settle();
+    expect([view().passed, tests().next]).toEqual([{ limit: true, brake: false, silence: false }, 1]);
+
     await store.crash();
+    expect(view().passed.brake).toBe(false);
     await until("locked");
-    expect(actions()).toEqual([null, "restart", "kill"]);
-    expect(drills().lead).toBe(2);
-    expect(headlineFor(phase(), current(), null).text).toMatch(/^It lost \$\d\.\d\d, past its \$0\.50 brake, and locked itself\.$/);
+    expect([runnable(), view().passed.brake, tests().next]).toEqual([[false, false, true], true, 2]);
     expect(lines()).toContainEqual(expect.stringMatching(/^BRAKE lost \$\d\.\d\d, brake was \$0\.50: closing only$/));
     expect(lines()).toContain("BRAKE locked itself, only you can restart it");
-    await store.again();
-    await until("trading");
-  });
 
-  it("goes from a dead agent to money back, and starts over", async () => {
-    await until("trading");
     await store.silence();
-    expect(phase()).toBe("silent");
-    expect(actions()).toEqual([null, "restart", null]);
     await until("claimable", 80);
-    expect(actions()).toEqual([null, "restart", "close"]);
+    expect([runnable(), view().passed.silence]).toEqual([[false, false, false], false]);
     await store.closeAsPasserBy();
     expect(phase()).toBe("closed");
-    expect(headlineFor(phase(), current(), view().payout)).toMatchObject({ text: `$${view().payout!.amount.toFixed(2)} came back to you.`, tone: "gain" });
-    expect(actions()).toEqual([null, null, "start"]);
+    expect([view().passed.silence, tests().next]).toEqual([true, null]);
 
     const closed = current()!.id;
     await store.startDemo();
@@ -84,113 +79,48 @@ describe("the drills, on a real agent", () => {
     expect(view().payout).toBeNull();
   });
 
-  it("says how the money came back even once it shows another agent", async () => {
-    store.setDraft({ deposit: 15, strategy: "carry" });
-    await store.startSetup();
-    const own = current()!.id;
-    store.choose(view().demo);
-    await store.silence();
-    await until("claimable", 80);
-    await store.closeAsPasserBy();
-    store.showOpen();
-    expect(current()!.id).toBe(own);
-    expect(headlineFor(phase(), current(), view().payout).text).toMatch(/came back to you/);
-  });
-});
-
-describe("the news of a payout", () => {
-  const elsewhere = async (then: () => Promise<unknown>) => {
-    await store.startSetup();
-    const own = current()!.id;
-    store.choose(view().demo);
-    await store.silence();
-    await until("claimable", 80);
-    await store.closeAsPasserBy();
-    store.choose(own);
+  it("trades again when it is restarted after a crash", async () => {
     await until("trading");
-    expect(headline().text).toMatch(/came back to you/);
-    await then();
-    return headline().text;
-  };
-  const headline = () => headlineFor(phase(), current(), view().payout);
-
-  it("gives way as soon as the agent on screen is in trouble", async () => {
-    expect(await elsewhere(async () => {
-      await store.crash();
-      await practice.pass(1);
-      expect(headline().text).toBe("The market is falling.");
-      await until("locked");
-    })).toMatch(/locked itself/);
-  });
-
-  it("gives way to an agent the owner stopped, one that went silent, and another that is closed", async () => {
-    expect(await elsewhere(() => store.stop())).toBe("You stopped it.");
+    await store.crash();
+    await until("locked");
     await store.again();
-    await store.silence();
-    expect(headline().text).toBe("It stopped checking in.");
-    const { payout } = view();
-    const closed = accountsOf({ ...view().state!, strategies: view().state!.strategies.map((row) => ({ ...row, lifecycle: "Unwound" as const })) }, current()!.id);
-    expect(headlineFor("closed", closed.current, payout).text).toBe("This account is closed.");
+    await until("trading");
   });
 });
 
-describe("the drill keys", () => {
-  const { drills: ready } = drillsFor({
-    phase: "claimable", busy: false, nobody: false, live: false, owes: false, theirs: false, asking: false, traded: true, refusedOnce: true, crashedOnce: true, closableIn: 0,
-  });
-  const presses = (over: Partial<Parameters<typeof keyDrill>[2]>) => ([0, 1, 2] as const).map((place) => keyDrill(place, ready, { live: false, onScreen: true, ...over }));
-
-  it("press the buttons that are on screen, and only those", () => {
-    expect(presses({})).toEqual([null, "restart", "close"]);
-    expect(presses({ onScreen: false })).toEqual([null, null, null]);
-  });
-
-  it("never touch real testnet money: in live only the question to the contract has a key", () => {
-    expect(presses({ live: true })).toEqual([null, null, null]);
-    const trading = drillsFor({
-      phase: "trading", busy: false, nobody: true, live: true, owes: false, theirs: false, asking: false, traded: true, refusedOnce: false, crashedOnce: false, closableIn: 0,
-    }).drills;
-    expect(([0, 1, 2] as const).map((place) => keyDrill(place, trading, { live: true, onScreen: true }))).toEqual(["break", null, null]);
-  });
+it("does not call an agent silent that its owner stopped or never started", async () => {
+  await until("trading");
+  await store.stop();
+  const stopped = current()!;
+  const asleep = (sending: boolean) => ({ ...stopped, row: { ...stopped.row, agentRunning: false, heartbeat: { ...stopped.row.heartbeat, sending } } });
+  expect(phaseOf(asleep(true), view().state)).toBe("locked");
+  expect(phaseOf(asleep(false), view().state)).toBe("silent");
+  expect(phaseOf({ ...asleep(false), worth: 0 }, view().state)).toBe("locked");
 });
 
-describe("which drill applies", () => {
-  const state = (over: Partial<DrillState>): DrillState => ({
-    phase: "trading", busy: false, nobody: false, live: false, owes: false, theirs: false, asking: false, traded: true, refusedOnce: false, crashedOnce: false, closableIn: 0, ...over,
-  });
+describe("which safety test can run", () => {
+  const state = (over: Partial<DrillState>): DrillState => ({ phase: "trading", busy: false, nobody: false, asking: false, traded: true, passed: NONE_PASSED, ...over });
   const whys = (over: Partial<DrillState>) => drillsFor(state(over)).drills.map(({ why }) => why);
 
-  it("suggests the next one after each that is done", () => {
-    expect(drillsFor(state({})).lead).toBe(0);
-    expect(drillsFor(state({ refusedOnce: true })).lead).toBe(1);
-    expect(drillsFor(state({ refusedOnce: true, crashedOnce: true })).lead).toBe(2);
+  it("suggests the first that has not passed and can run", () => {
+    expect(drillsFor(state({})).next).toBe(0);
+    expect(drillsFor(state({ passed: { limit: true, brake: false, silence: false } })).next).toBe(1);
+    expect(drillsFor(state({ phase: "waiting", passed: { limit: true, brake: false, silence: false } })).next).toBe(1);
+    expect(drillsFor(state({ phase: "locked", passed: { limit: false, brake: true, silence: false } })).next).toBe(2);
+    expect(drillsFor(state({ passed: { limit: true, brake: true, silence: true } })).next).toBeNull();
   });
 
-  it("says why a drill does not apply", () => {
-    expect(whys({ phase: "waiting" })[1]).toBe("between trades");
+  it("says why one has to wait", () => {
+    expect(whys({ phase: "waiting" })).toEqual([null, "between trades", null]);
     expect(whys({ phase: "waiting", traded: false })[1]).toBe("no trade yet");
-    expect(whys({ phase: "silent", closableIn: 2.2 })[2]).toBe("in 3 s");
-    expect(whys({ phase: "locked" })[0]).toBe("agent locked");
-    expect(whys({ busy: true })).toEqual(["", "one moment", "one moment"]);
-  });
-
-  it("never offers a practice agent on testnet, and puts an open loan first", () => {
-    const last = (over: Partial<DrillState>) => drillsFor(state({ live: true, ...over })).drills[2].action;
-    expect(last({ phase: "starting", nobody: true })).toBe("setup");
-    expect(last({ phase: "closed" })).toBe("setup");
-    expect(last({ phase: "closed", owes: true })).toBe("loan");
-  });
-
-  it("never starts the practice agent over from an account the owner set up", () => {
-    const last = drillsFor(state({ phase: "closed", theirs: true })).drills[2];
-    expect(last).toMatchObject({ label: "Set up a new agent", action: "setup" });
-    expect(drillsFor(state({ phase: "closed" })).drills[2]).toMatchObject({ label: "Start over", action: "start" });
+    expect(whys({ phase: "locked" })).toEqual(["the agent is locked", "the agent is locked", null]);
+    expect(whys({ phase: "silent" })[2]).toBe("running now");
+    expect(whys({ busy: true })).toEqual([null, "one moment", "one moment"]);
   });
 
   it("lets a visitor ask the contract before the agent is there", () => {
     expect(phaseOf(null, null)).toBe("starting");
-    expect(drillsFor(state({ phase: "starting" })).drills[0].action).toBe("break");
-    expect(whys({ phase: "starting", nobody: true })).toEqual(["", "no agent", "no agent"]);
+    expect(whys({ phase: "starting", nobody: true })).toEqual([null, "no agent yet", "no agent yet"]);
   });
 });
 
@@ -210,6 +140,23 @@ describe("asking the contract", () => {
     await settle();
     expect(view().ask).toMatchObject({ kind: "answered", answer: { kind: "unavailable" } });
     expect(view().asked).toHaveLength(2);
+  });
+
+  it("keeps the answer on the page while the agent goes on trading, until something happens to the agent", async () => {
+    await until("trading");
+    void store.ask(50);
+    answers[0]!.reply(REFUSED);
+    await settle();
+    await practice.pass(120);
+    expect(view().ask.kind).toBe("answered");
+    await store.stop();
+    expect(view().ask.kind).toBe("none");
+    // Asked while it stands still, the answer is what the visitor came for.
+    void store.ask(20);
+    answers[1]!.reply({ kind: "within-limits", ledger: 8, elapsedMs: 300 });
+    await settle();
+    await practice.pass(10);
+    expect(view().ask.kind).toBe("answered");
   });
 
   it("keeps an answer that comes after the market crashed for the log, and off the panel", async () => {
@@ -232,7 +179,7 @@ describe("the log", () => {
     await store.save(current()!.id, { ...rulesOf(current()!), limit: 5 });
     expect(lines()).toContain("CHAIN practice contract: $10.00 inside $20, allowed");
     await store.askForTooMuch(50);
-    expect(lines()).toContain("CHAIN practice contract REFUSED $50.00: #7 OrderTooLarge");
+    expect(lines()).toContain("CHAIN practice contract refused $50.00: #7 OrderTooLarge");
     expect(lines().some((line) => /^CHAIN (testnet )?contract/.test(line))).toBe(false);
   });
 
