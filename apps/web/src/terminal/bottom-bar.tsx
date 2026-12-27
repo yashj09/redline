@@ -4,7 +4,7 @@ import { go } from "@/app/route";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
-import { MONEY_KEYS, TAB_KEYS, type KeyBinding } from "./keys";
+import { MONEY_KEYS, TAB_KEYS, TOUR_KEY, type KeyBinding } from "./keys";
 import { useTerminal, type WindowName } from "./terminal-context";
 
 /** Why a window has nothing to do for the agent on screen. */
@@ -16,7 +16,7 @@ export function useWhyNot(window: WindowName): string | null {
 }
 
 function KeyButton({ binding: { key, name, command }, className }: { readonly binding: KeyBinding; readonly className?: string }) {
-  const { show } = useTerminal();
+  const { show, tour } = useTerminal();
   const why = useWhyNot(command.kind === "window" ? command.window : "keys");
   return (
     <Button
@@ -29,6 +29,7 @@ function KeyButton({ binding: { key, name, command }, className }: { readonly bi
       onClick={() => {
         if (command.kind === "tab") go(command.tab);
         if (command.kind === "window") show(command.window);
+        if (command.kind === "tour") tour();
       }}
     >
       <Kbd variant="letter">{key === "ctrl+k" ? "^k" : key}</Kbd>
@@ -47,6 +48,7 @@ export function BottomBar() {
       {TAB_KEYS.map((binding) => <KeyButton key={binding.key} binding={binding} className="max-lg:hidden" />)}
       {MONEY_KEYS.map((binding) => <KeyButton key={binding.key} binding={binding} />)}
       <span className="ml-auto flex items-center gap-5">
+        <KeyButton binding={TOUR_KEY} />
         <KeyButton binding={KEYS} />
         <KeyButton binding={COMMANDS} />
       </span>

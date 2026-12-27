@@ -11,6 +11,7 @@ import { tokenAmountToNumber } from "@/lib/units";
 import { join } from "@/market/candles";
 import type { MarketStore } from "@/market/market-store";
 import { Dashboard } from "@/tabs/dashboard/dashboard";
+import { TourHost } from "@/tour/tour-host";
 import { BottomBar, useWhyNot } from "./bottom-bar";
 import { Boundary } from "./boundary";
 import { TopFailure } from "./failure";
@@ -79,6 +80,14 @@ export function Terminal({ store, market: marketStore }: TerminalProps) {
     run[action]();
   }, [store, breakLimit, live, show]);
 
+  const [touring, setTouring] = useState(false);
+  const tour = useCallback(() => {
+    go("dashboard");
+    setOpen(null);
+    setTouring(true);
+  }, []);
+  const endTour = useCallback(() => setTouring(false), []);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       for (const load of [loadWindows, loadStrategy, loadJournal, loadContract]) void load().catch(() => undefined);
@@ -87,14 +96,15 @@ export function Terminal({ store, market: marketStore }: TerminalProps) {
   }, []);
 
   const controls = useMemo(
-    () => ({ market, readHours: marketStore.readHours, candles, open, show, close, drill, typed, type, send }),
-    [market, marketStore, candles, open, show, close, drill, typed, type, send],
+    () => ({ market, readHours: marketStore.readHours, candles, open, show, close, drill, tour, touring, endTour, typed, type, send }),
+    [market, marketStore, candles, open, show, close, drill, tour, touring, endTour, typed, type, send],
   );
   return (
     <OwnerContext value={owner}>
       <TerminalContext value={controls}>
         <Screen />
         <Keyboard />
+        <TourHost />
         <Boundary>
           <Suspense fallback={null}>{used && <Windows />}</Suspense>
         </Boundary>
@@ -151,7 +161,7 @@ function Offline() {
 
 /** Listens for the single-letter keys, everywhere but in a field or behind a window. A key does what a button in sight would. */
 function Keyboard() {
-  const { show, drill } = useTerminal();
+  const { show, drill, tour, touring } = useTerminal();
   const { drills } = useDrills();
   const { view, live } = useOwner();
   const { current } = view.accounts;
@@ -161,11 +171,12 @@ function Keyboard() {
   };
   useEffect(() => {
     const press = (event: KeyboardEvent) => {
-      const covered = document.querySelector("[data-slot=dialog-content]") !== null;
+      const covered = touring || document.querySelector("[data-slot=dialog-content]") !== null;
       const command = commandFor(event, { typing: isTyping(event.target), covered });
       if (!command) return;
       event.preventDefault();
       if (command.kind === "tab") go(command.tab);
+      else if (command.kind === "tour") tour();
       else if (command.kind === "window") {
         if (why[command.window] === null) show(command.window);
       } else {

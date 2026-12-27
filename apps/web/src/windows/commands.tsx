@@ -5,7 +5,7 @@ import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, Comma
 import { shortUsd, usd } from "@/lib/money";
 import { useWhyNot } from "@/terminal/bottom-bar";
 import { hasKey } from "@/app/drills";
-import { DRILL_KEYS, MONEY_KEYS, TAB_KEYS } from "@/terminal/keys";
+import { DRILL_KEYS, MONEY_KEYS, TAB_KEYS, TOUR_KEY } from "@/terminal/keys";
 import { useTerminal, type WindowName } from "@/terminal/terminal-context";
 import { useDrills } from "@/terminal/use-drills";
 
@@ -14,7 +14,7 @@ const TOO_MUCH = 2.5;
 /** Everything the terminal can do, in one list to search. What does not apply says why. */
 export function Commands({ open, onOpenChange }: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
   const { store, view, live } = useOwner();
-  const { show, drill, send } = useTerminal();
+  const { show, drill, tour, send } = useTerminal();
   const { drills } = useDrills();
   const { accounts: { all, current }, busy, state, options } = view;
   const scripted = state?.feed?.source === "scenario";
@@ -69,6 +69,10 @@ export function Commands({ open, onOpenChange }: { readonly open: boolean; reado
                 <CommandShortcut>{key}</CommandShortcut>
               </CommandItem>
             ))}
+            <CommandItem value="Tour of the terminal" onSelect={run(tour)}>
+              Take the tour
+              <CommandShortcut>{TOUR_KEY.key}</CommandShortcut>
+            </CommandItem>
             <CommandItem value="Keys help" onSelect={() => show("keys")}>
               Keys
               <CommandShortcut>?</CommandShortcut>

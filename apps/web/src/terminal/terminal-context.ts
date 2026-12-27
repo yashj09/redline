@@ -18,6 +18,10 @@ export interface TerminalControls {
   /** Puts away this window and no other, for an action that has finished. */
   readonly close: (window: WindowName) => void;
   readonly drill: (action: DrillAction) => void;
+  /** Starts the tour, on the Dashboard. */
+  readonly tour: () => void;
+  readonly touring: boolean;
+  readonly endTour: () => void;
   /** What stands in the prompt, and the ways to change and send it. */
   readonly typed: string;
   readonly type: (text: string) => void;

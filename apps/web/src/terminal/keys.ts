@@ -4,6 +4,7 @@ import type { WindowName } from "./terminal-context";
 export type Command =
   | { readonly kind: "tab"; readonly tab: Tab }
   | { readonly kind: "window"; readonly window: WindowName }
+  | { readonly kind: "tour" }
   /** Which of the three drills. What it does depends on where the drill is. */
   | { readonly kind: "drill"; readonly place: 0 | 1 | 2 };
 
@@ -33,9 +34,11 @@ export const DRILL_KEYS: readonly KeyBinding[] = [
   { key: "x", name: "Kill the agent, close it, start over", command: { kind: "drill", place: 2 } },
 ];
 
+export const TOUR_KEY: KeyBinding = { key: "t", name: "Tour", command: { kind: "tour" } };
+
 const HELP: KeyBinding = { key: "?", name: "Keys", command: { kind: "window", window: "keys" } };
 
-const BINDINGS = new Map([...TAB_KEYS, ...MONEY_KEYS, ...DRILL_KEYS, HELP].map((binding) => [binding.key, binding.command]));
+const BINDINGS = new Map([...TAB_KEYS, ...MONEY_KEYS, ...DRILL_KEYS, TOUR_KEY, HELP].map((binding) => [binding.key, binding.command]));
 
 export interface Press {
   readonly key: string;

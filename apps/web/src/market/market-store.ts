@@ -2,8 +2,8 @@ import type { Candle } from "./candles";
 import { fetchEarlierTrades, fetchPastTrades, fetchSpot, fetchTestnetLedger } from "./horizon";
 
 const POLL_MS = 10_000;
-const RETRY_MS = 15_000;
-const MOST_TRIES = 4;
+/** Horizon turns a burst of visitors away for a moment, so the first retry comes soon. */
+const RETRIES_MS = [2_000, 6_000, 15_000, 30_000];
 /** After this long, the last hours are no longer the last hours. */
 const STALE_MS = 10 * 60_000;
 
@@ -70,7 +70,8 @@ export class MarketStore {
       this.set({ past, pastStatus: "ready" });
     } catch {
       this.set({ pastStatus: "failed" });
-      if (attempt < MOST_TRIES) setTimeout(() => void this.readPast(attempt + 1), RETRY_MS);
+      const wait = RETRIES_MS[attempt - 1];
+      if (wait !== undefined) setTimeout(() => void this.readPast(attempt + 1), wait);
     }
   }
 

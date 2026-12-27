@@ -3,13 +3,13 @@ import { useOwner } from "@/app/context";
 import { Kbd } from "@/components/ui/kbd";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { hasKey } from "@/app/drills";
-import { DRILL_KEYS, MONEY_KEYS, TAB_KEYS } from "@/terminal/keys";
+import { DRILL_KEYS, MONEY_KEYS, TAB_KEYS, TOUR_KEY } from "@/terminal/keys";
 
 const groups = (live: boolean) => [
   { name: "Go to", rows: TAB_KEYS },
   { name: "Drills, on the Dashboard", rows: DRILL_KEYS.filter((_, place) => hasKey(place, live)) },
   { name: "Your money", rows: MONEY_KEYS },
-  { name: "Anywhere", rows: [{ key: "Ctrl K", name: "Every command" }, { key: "?", name: "This list" }, { key: "Esc", name: "Close a window, or leave a field" }] },
+  { name: "Anywhere", rows: [{ key: "Ctrl K", name: "Every command" }, { key: TOUR_KEY.key, name: "Take the tour" }, { key: "?", name: "This list" }, { key: "Esc", name: "Close a window, or leave a field" }] },
 ];
 
 export function KeysHelp() {

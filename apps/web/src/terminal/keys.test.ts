@@ -9,7 +9,7 @@ describe("the keys", () => {
     ["d", { kind: "tab", tab: "dashboard" }], ["s", { kind: "tab", tab: "strategy" }],
     ["j", { kind: "tab", tab: "journal" }], ["o", { kind: "tab", tab: "contract" }],
     ["b", { kind: "drill", place: 0 }], ["c", { kind: "drill", place: 1 }], ["x", { kind: "drill", place: 2 }],
-    ["w", { kind: "window", window: "withdraw" }], ["l", { kind: "window", window: "limit" }], ["?", { kind: "window", window: "keys" }],
+    ["w", { kind: "window", window: "withdraw" }], ["l", { kind: "window", window: "limit" }], ["?", { kind: "window", window: "keys" }], ["t", { kind: "tour" }],
   ])("%s", (key, command) => expect(commandFor(press(key), FREE)).toEqual(command));
 
   it("work with caps lock on", () => {

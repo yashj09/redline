@@ -1,9 +1,11 @@
 import { ChartCandlestickIcon, LayersIcon, ScrollTextIcon, ShieldIcon, type LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useOwner } from "@/app/context";
 import { HOSTED } from "@/lib/build";
+import { useTerminal } from "./terminal-context";
 import type { Tab } from "@/app/route";
 
 const TABS: readonly { readonly tab: Tab; readonly name: string; readonly Icon: LucideIcon }[] = [
@@ -16,6 +18,7 @@ const TABS: readonly { readonly tab: Tab; readonly name: string; readonly Icon: 
 /** The four tabs, along the top of a screen and along the bottom of a phone. */
 export function TopBar() {
   const { view, live } = useOwner();
+  const { tour } = useTerminal();
   const { state, connected, offline } = view;
   const speed = state?.clockSpeed ?? (HOSTED ? 10 : 1);
   return (
@@ -44,6 +47,7 @@ export function TopBar() {
           </span>
         )}
         {speed > 1 && <span className="max-sm:hidden">agent clock {speed}x</span>}
+        <Button variant="quiet" size="inline" className="md:hidden" onClick={tour}>Tour</Button>
         {live ? <Badge variant="testnet">TESTNET</Badge> : <Badge variant="practice">PRACTICE MONEY</Badge>}
       </div>
     </header>
