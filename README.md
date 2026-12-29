@@ -1,5 +1,7 @@
 # Redline
 
+[Watch the demo (3 min)](https://youtu.be/2CV193pI2ug) · [Try it in the browser](https://redline-stellar.vercel.app)
+
 ## What it does
 
 Redline is an autonomous perpetual futures Agent for Stellar testnet. The Owner funds a Soroban **Mandate** and chooses one Strategy. The Agent trades with its own key. The Mandate holds the funds and positions.
