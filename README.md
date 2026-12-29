@@ -6,6 +6,8 @@
 
 Redline is an autonomous perpetual futures Agent for Stellar testnet. The Owner funds a Soroban **Mandate** and chooses one Strategy. The Agent trades with its own key. The Mandate holds the funds and positions.
 
+**Who it is for.** Perps traders who want a bot to trade for them without giving it the power to withdraw their money or raise its own limits.
+
 **On-chain enforcement.** The Mandate restricts the Agent to approved Venues and specific actions. It checks order size, position size per market and side, leverage per open, Mode and expiry. Only the Owner can withdraw, and withdrawals go to the Owner. The Owner can withdraw free cash or change the Limits at any time, including while the Agent trades. The Agent sends a periodic Heartbeat to prove it is running. The contract records the last Heartbeat ledger and checks when the window lapses.
 
 | Mode | Perp trading |
